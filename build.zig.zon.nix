@@ -39,22 +39,22 @@ let
 
   # Every package, by the hash Zig knows it by, as Nix fetches it.
   packages = {
-    "css-0.3.0-d530kCMoLwAZFo-pbv-EY5Jlmrt6K7BEgfAsyvgwDQlU" = fetchZigGit {
+    "css-0.3.0-d530kOsnLwDzS_ssdPCA9EMTvqgBbQA48-d7NEpoZ2QE" = fetchZigGit {
       name = "css";
       url = "https://git.jcollie.dev/jeff/zig-css.git";
-      rev = "70696b9f88a6a27c547d291bbe644d1e49a6262a";
-      hash = "sha256-Rx1pWJ/ErUXCXlJNAHAf2o4vV6NLGIDnDWoap3RPrIM=";
+      rev = "d2bc092cc7e4ea086c95e8fa2f8a442d80b2f9af";
+      hash = "sha256-0I8ZgDpGwJDwwnjU/kZcka7V7Z7O7LnDx7oGnKSATI4=";
     };
     "riff-0.3.0-HAfI3hvpAAC0x2BglCLXC8KbAh-2QsqaM7iGWlOdcji3" = fetchzip {
       name = "riff";
       url = "https://git.jcollie.dev/jeff/zig-riff/archive/65314921fc91f1c4e8c52f9bb1ff370eb84332b5.tar.gz";
       hash = "sha256-91SmDL4GnVGIyI+zCKHhqyGsJ0nHwfdm8FBHJqp/Fa0=";
     };
-    "uri-0.4.0-yCrwNG9RFABqcGa05zp-QRUjfajbARn7a9KoY6N6A1v_" = fetchZigGit {
+    "uri-0.4.0-yCrwNG9RFAC7FQo68dLSZWKZXCcoGtOqhxektzW2p1gr" = fetchZigGit {
       name = "uri";
       url = "https://git.jcollie.dev/jeff/zig-uri.git";
-      rev = "0c174b5afc0b8c1793f4b02de58d25f4b768f102";
-      hash = "sha256-YFO1GCcoJB/QLi14FD7+6jNET4SX06etOt6ZwrMcDnY=";
+      rev = "b0908d4e1ab3a0e953c0ba40933bba65e84df0c2";
+      hash = "sha256-FIfhNJ4gZ5G00tdaJFjJkairT3/2qR/wumQ5QYJS99o=";
     };
     "uucode-0.2.0-ZZjBPm6FVgBcY-79AHV8ckQj86z0JwOyVyj89VeZrEiv" = fetchZigGit {
       name = "uucode";
@@ -67,41 +67,41 @@ let
       url = "https://git.jcollie.dev/jeff/zig-vp8/archive/940c92375d7b841a03aa76f5223480834ac03a8f.tar.gz";
       hash = "sha256-pYFG+pqNB3hnSokZAWD4uLEzUxVZR9vaB5WAZOt4CnY=";
     };
-    "z2d-0.13.0-j5P_HhoOEwDhf6BtdL-qSncLzYopF4BdDuYtVrl9x_oU" = fetchZigGit {
+    "z2d-0.13.0-j5P_HgcOEwCzifShvVVP1S6optTVzP9V41fdKvdBAtrM" = fetchZigGit {
       name = "z2d";
       url = "https://git.jcollie.dev/jeff/z2d.git";
-      rev = "95e6d0dd70d8161f40cd6600a26520c5719b30b5";
-      hash = "sha256-wCk4pBNqmaOZLLS9RXh6jW2pFXiAj9TcLBz8YwFuAyk=";
+      rev = "bdde82e8e58a17d9048ee2208c38a2923a6c3e2f";
+      hash = "sha256-kM8ErrKTdWqBs+1RPjYGRW6uoWZmkPviA16hSZaYlow=";
     };
-    "z2dimg-0.2.0-N7PaCVAXJAAFA-GMiPeYAVQsNAalCH2UFvgaMYoph0MZ" = fetchZigGit {
+    "z2dimg-0.2.0-N7PaCVAXJAB9j72gv5wv4s1w0h9EqvpFyfhq9l93sNnw" = fetchZigGit {
       name = "z2dimg";
       url = "https://git.jcollie.dev/jeff/z2dimg.git";
-      rev = "a0f0a835d9ee81b19e924f3a9a5093b487037590";
-      hash = "sha256-zQeAJE7TC8lnrOXF20II4dTglk9yOPJP5ne3HwOgBbA=";
+      rev = "b37ca34db1ceb4cd47e7e31b80aabe3c6453c37d";
+      hash = "sha256-zyXeorHhymlbFscyCFnJY+/s6vBCJPqWCo/LReRkH9s=";
     };
-    "z46-0.2.0-_AxhwAXTCQDzvmmh5CP6zrvAk03GpkQz_fdYpbc53DND" = fetchZigGit {
+    "z46-0.2.0-_AxhwM3SCQCN7AAEg2EYgW28w4bBLqB4cyzxdkuBl1Sk" = fetchZigGit {
       name = "z46";
       url = "https://git.jcollie.dev/jeff/z46.git";
-      rev = "cde52f655fa3a099c016c042c080f8112330f682";
-      hash = "sha256-RPKBTbLZ7bIJXb7g5CBytRXGPkT8Tn8dhiavVpz27Tw=";
+      rev = "e6e78894cb553d1f7c78a577dbb72c66d8b60bbc";
+      hash = "sha256-F58QcKuOTs31x6WQe207agi/SOKscF8kUeFs5KajyV8=";
     };
     "charset-0.11.0-vwxVhW_1KgDvl09sH3JUK1sGfcyrNqlXk82o6lI3bdyQ" = fetchZigGit {
       name = "zig_charset";
       url = "https://git.jcollie.dev/jeff/zig-charset.git";
-      rev = "d266c5516adabb39ace4316bfd3a25f84c065d7e";
-      hash = "sha256-VWu73TL7jHPu6sleNjxcnkZ3kmAkwDIVgHXBfxFX32c=";
+      rev = "4d63f8c30eeeb37f0aad9736f04568ec220a8c1a";
+      hash = "sha256-2Zlc///zVxZP3XL1hR3W5YJ7aF2J2w0YLE8st7nCUrE=";
     };
-    "ztree-0.2.0-Rb9y2YsvAwBLQPkCJ7hYU6MsnWCTqhoUmFG3JLRPijI2" = fetchZigGit {
+    "ztree-0.2.0-Rb9y2UgvAwCzncq6pNq4zXGmftY8_aDt105v0UUPwJ9N" = fetchZigGit {
       name = "ztree";
       url = "https://git.jcollie.dev/jeff/ztree.git";
-      rev = "b5fcd40d8c22473eeb604637106518f8a9ef6e99";
-      hash = "sha256-42n1CFDoXEWGin3dBXqblPbZzajvW65h+2CPhw1fXKo=";
+      rev = "abe73163a60e6334039822d7126b9beff1387756";
+      hash = "sha256-swSA2VYfF+g6Xm5q9KV1lyWPPZbiRbfItxxpdCKOc6s=";
     };
-    "zxml-0.2.0-JUQ_3VKSBAArpFknDr3cbQ_g1BOjETIGghSoETt3LRAg" = fetchZigGit {
+    "zxml-0.2.0-JUQ_3Q-SBAD-11VE1JEXmxXySTAyU0mUDk4C4Lo8sNuS" = fetchZigGit {
       name = "zxml";
       url = "https://git.jcollie.dev/jeff/zxml.git";
-      rev = "dcacfa45b39621f92e0cfeb8fe1cb7112d6193bd";
-      hash = "sha256-6NIGc+peEBa05X6WSi2/6J2Yayp9S399LQLolYf4y7Q=";
+      rev = "e092a3ede2c0fa3d4ccd5c1157f11f7586f76d1b";
+      hash = "sha256-4qb6uiLuf7uqauFGECqfOT3+lyOVHBhW1FGFIrzR2iI=";
     };
   };
 

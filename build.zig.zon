@@ -5,8 +5,8 @@
     .minimum_zig_version = "0.17.0",
     .dependencies = .{
         .z2d = .{
-            .url = "git+https://git.jcollie.dev/jeff/z2d.git#4b02bee41c7cec66f9de51ef3492a15194c0bcc6",
-            .hash = "z2d-0.14.0-j5P_HrjoFQBckJHl0ADVRCOHTs_o0RNyXctStamHV7uR",
+            .url = "git+https://git.jcollie.dev/jeff/z2d.git#e5644a116a307b4b648fda2c47405870274de91d",
+            .hash = "z2d-0.14.0-j5P_HlQIFgCJ6t7H_2uiIkvNvoVKwZnUNCY07Wv-ns9H",
         },
         .zxml = .{
             .url = "git+https://git.jcollie.dev/jeff/zxml.git#e092a3ede2c0fa3d4ccd5c1157f11f7586f76d1b",
@@ -21,8 +21,8 @@
             .hash = "css-0.3.0-d530kOsnLwDzS_ssdPCA9EMTvqgBbQA48-d7NEpoZ2QE",
         },
         .z2dimg = .{
-            .url = "git+https://git.jcollie.dev/jeff/z2dimg.git?ref=v0.2.0#26454c6b7a999838f952b81968653fdbdb1ae8cc",
-            .hash = "z2dimg-0.2.0-N7PaCWU0JADJtA93kJewPGZWmtl2K7ENtwidYGeJ2IsG",
+            .url = "git+https://git.jcollie.dev/jeff/z2dimg.git?ref=v0.3.0#2c861ac1a9e1ae6ce0497bcb50649b721d12ac08",
+            .hash = "z2dimg-0.3.0-N7PaCWU0JAD600yz53qBdCkjIH4xCLxBnw0N7TZeMXjq",
         },
         .uri = .{
             .url = "git+https://git.jcollie.dev/jeff/zig-uri.git#b0908d4e1ab3a0e953c0ba40933bba65e84df0c2",

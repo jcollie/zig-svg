@@ -4829,30 +4829,11 @@ const TextMetrics = struct {
 
 /// `textMetrics` for a loaded face.
 fn metricsOf(font: *const z2d.font.Font, size: f64) TextMetrics {
-    const reach = hheaReach(font);
+    // z2d's vertical metrics are the `hhea` pair unless the face sets
+    // USE_TYPO_METRICS, which is the rule resvg places baselines and
+    // decorations by as well.
+    const reach = font.meta.vertical_metrics;
     return textMetrics(font.metrics(), font.meta.units_per_em, reach.ascender, reach.descender, size);
-}
-
-/// How far a face says it reaches above and below the baseline, in font
-/// units, as its `hhea` table records it.
-///
-/// Read here rather than taken from z2d, which prefers the `OS/2` table's
-/// typographic ascender and descender when a face has one. Those are a
-/// different pair of numbers in most faces, and `hhea` is the pair resvg
-/// places baselines and decorations by, so it is the pair that keeps
-/// `dominant-baseline` and `text-decoration` where the oracle draws them.
-/// A face too short to hold the two numbers falls back to z2d's.
-fn hheaReach(font: *const z2d.font.Font) struct { ascender: i16, descender: i16 } {
-    const bytes = font.file.buffer;
-    const at: usize = @as(usize, font.dir.hhea) + 4;
-    if (font.dir.hhea == 0 or at > bytes.len or bytes.len - at < 4) return .{
-        .ascender = font.meta.vertical_metrics.ascender,
-        .descender = font.meta.vertical_metrics.descender,
-    };
-    return .{
-        .ascender = std.mem.readInt(i16, bytes[at..][0..2], .big),
-        .descender = std.mem.readInt(i16, bytes[at + 2 ..][0..2], .big),
-    };
 }
 
 /// A face's metrics scaled to `size`, with a default for each one the face

@@ -284,9 +284,9 @@ DIVERGENCES = {
 # Fixtures held against another renderer than resvg, and why.
 #
 # Inkscape has no `--use-font-file`, so it is given the test font through
-# fontconfig instead: a configuration that names that font's directory and
-# nothing else, so that whatever family a fixture asks for, it is set in the
-# same face as the other two renderers use.
+# fontconfig instead: a configuration that names a directory holding that one
+# file and nothing else, so that whatever family a fixture asks for, it is set
+# in the same face as the other two renderers use.
 REFERENCES = {
     # resvg 0.48 parses `vector-effect` and ignores it: the keyword is not in
     # its binary, and a stretched rectangle draws the same with and without
@@ -311,17 +311,34 @@ def inkscape_fonts(workdir):
 
     Returns the environment to run Inkscape in, or None when there is no test
     font -- in which case a fixture with text cannot be sent to Inkscape.
+
+    Two things here are easy to get wrong, and neither says so when it is:
+
+    - The path in `FONTCONFIG_FILE` has to be absolute. fontconfig looks a
+      relative one up in its own configuration directories, not the working
+      directory, does not find it, and falls back to the machine's fonts --
+      which draws the right face on a desktop that has it installed and
+      another one on a runner that has not.
+    - The directory has to hold the one file. The test font's own directory
+      holds the rest of its family as well, and with no configuration to say
+      what `sans-serif` means fontconfig takes the first face it scanned,
+      which is a mathematics font.
     """
     font = os.environ.get("SVG_TEST_FONT")
     if not font:
         return None
-    workdir.mkdir(parents=True, exist_ok=True)
+    workdir = workdir.resolve()
+    fonts = workdir / "fonts"
+    fonts.mkdir(parents=True, exist_ok=True)
+    for stale in fonts.iterdir():
+        stale.unlink()
+    (fonts / os.path.basename(font)).symlink_to(os.path.abspath(font))
     conf = workdir / "fonts.conf"
     conf.write_text(
         '<?xml version="1.0"?>\n'
         '<!DOCTYPE fontconfig SYSTEM "fonts.dtd">\n'
         "<fontconfig>\n"
-        f"  <dir>{os.path.dirname(font)}</dir>\n"
+        f"  <dir>{fonts}</dir>\n"
         f"  <cachedir>{workdir / 'fontcache'}</cachedir>\n"
         "</fontconfig>\n",
         encoding="utf-8",

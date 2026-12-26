@@ -319,21 +319,10 @@ pub const Image = struct {
     /// think about the mapping afterwards — the cost is one copy of the
     /// pixels.
     pub fn toOwned(self: *const Image, gpa: Allocator) Allocator.Error!z2d.Surface {
-        // Done by hand because z2d has no copy constructor to call: `init`
-        // allocates a blank surface and `initBuffer` adopts a buffer without
-        // copying it, so there is nothing that takes a surface and gives back
-        // an owned one. The switch is `inline else` so that each variant's
-        // buffer keeps its own element type.
-        switch (self.surface) {
-            inline else => |s, tag| {
-                const buf = try gpa.dupe(std.meta.Elem(@TypeOf(s.buf)), s.buf);
-                return @unionInit(z2d.Surface, @tagName(tag), .{
-                    .width = s.width,
-                    .height = s.height,
-                    .buf = buf,
-                });
-            },
-        }
+        // `clone` takes a pointer it does not write through, so it is given a
+        // copy of the union, which is three numbers and a slice.
+        var borrowed = self.surface;
+        return borrowed.clone(gpa);
     }
 };
 
@@ -977,6 +966,15 @@ fn readReply(fd: os.Fd) ?Reply {
     return reply;
 }
 
+/// The length in bytes of one row of a z2d surface of whole-byte pixels: the
+/// pixels themselves, rounded up to a multiple of four.
+///
+/// The same number as z2d's `pitchForWidth`, which a test holds it to, in
+/// arithmetic that cannot overflow for any `u32` width.
+fn standardPitch(comptime T: type, width: u32) u64 {
+    return (@as(u64, width) * @sizeOf(T) + 3) & ~@as(u64, 3);
+}
+
 /// Builds a surface over the child's pixels, having satisfied itself that they
 /// are where the reply says they are.
 ///
@@ -989,7 +987,12 @@ fn readReply(fd: os.Fd) ?Reply {
 /// z2d has no constructor for this. `Surface.initBuffer` would do it, but it
 /// clears the buffer it is given, which here means erasing the picture. So the
 /// union is built directly out of the fields, which are public and are the
-/// same three fields `initBuffer` would have set.
+/// same fields `initBuffer` would have set.
+///
+/// That includes the pitch, the length of a row in bytes, which z2d rounds
+/// up to a multiple of four. It is worked out here in sixty-four bits rather
+/// than asked of z2d, whose own arithmetic narrows to an `i32` and would
+/// panic, in the parent, on a width the child made up.
 fn wrapSurface(
     surface_type: z2d.surface.SurfaceType,
     arena: []u8,
@@ -1009,16 +1012,21 @@ fn wrapSurface(
         .image_surface_xrgb,
         .image_surface_rgb,
         .image_surface_rgba,
+        .image_surface_rgb24,
+        .image_surface_bgr24,
+        .image_surface_rgb565,
         .image_surface_alpha8,
         => |t| {
             const T = t.toPixelType();
-            if (reply.len != count * @sizeOf(T)) return error.SandboxProtocolError;
+            const pitch = standardPitch(T, reply.width);
+            const p: i32 = math.cast(i32, pitch) orelse return error.SandboxProtocolError;
+            if (reply.len != pitch * @as(u64, reply.height)) return error.SandboxProtocolError;
             if (offset % @alignOf(T) != 0) return error.SandboxProtocolError;
-            const ptr: [*]T = @ptrCast(@alignCast(arena.ptr + offset));
             return @unionInit(z2d.Surface, @tagName(t), .{
                 .width = w,
                 .height = h,
-                .buf = ptr[0..@intCast(count)],
+                .pitch = p,
+                .buf = @alignCast(arena[offset..][0..@intCast(reply.len)]),
             });
         },
         inline .image_surface_alpha4,
@@ -1169,6 +1177,62 @@ test "a document larger than the input limit never reaches a child" {
             .max_input_bytes = 8,
         } },
     }));
+}
+
+test "a row is as long as z2d says it is" {
+    // `wrapSurface` works the pitch out for itself, so this is what keeps it
+    // from drifting away from the surfaces the child really allocates. The
+    // widths are the ones where rounding to four bytes changes the answer.
+    inline for ([_]z2d.surface.SurfaceType{
+        .image_surface_argb,
+        .image_surface_xrgb,
+        .image_surface_rgb,
+        .image_surface_rgba,
+        .image_surface_rgb24,
+        .image_surface_bgr24,
+        .image_surface_rgb565,
+        .image_surface_alpha8,
+    }) |t| {
+        for ([_]u32{ 1, 2, 3, 4, 5, 7, 8, 9, 257 }) |width| {
+            try testing.expectEqual(
+                @as(u64, @intCast(try z2d.Surface.pitchForWidth(t, @intCast(width)))),
+                standardPitch(t.toPixelType(), width),
+            );
+        }
+    }
+}
+
+test "a padded surface comes back through the reply whole" {
+    // Three pixels of one byte each make a row of four, so the buffer is
+    // eight bytes for a 3 by 2 picture and six would be refused.
+    var arena: [64]u8 align(4) = @splat(0);
+    arena[4] = 200; // the first pixel of the second row
+    var reply: Reply = .{
+        .magic = 0,
+        .status = 0,
+        .surface_type = 0,
+        .width = 3,
+        .height = 2,
+        .offset = 0,
+        .len = 8,
+    };
+    const sfc = try wrapSurface(.image_surface_alpha8, &arena, reply);
+    try testing.expectEqual(@as(u8, 200), sfc.getPixel(0, 1).?.alpha8.a);
+    reply.len = 6;
+    try testing.expectError(
+        error.SandboxProtocolError,
+        wrapSurface(.image_surface_alpha8, &arena, reply),
+    );
+
+    // A width whose row does not fit the `i32` z2d keeps the pitch in is
+    // refused rather than narrowed.
+    reply.width = math.maxInt(i32);
+    reply.height = 1;
+    reply.len = 4;
+    try testing.expectError(
+        error.SandboxProtocolError,
+        wrapSurface(.image_surface_rgba, &arena, reply),
+    );
 }
 
 test "every wire error round trips to something a caller can act on" {

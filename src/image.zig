@@ -84,8 +84,12 @@ pub fn extent(sfc: *const z2d.Surface) PixelBox {
 }
 
 /// The pixels of an RGBA surface, which is the only kind a filter runs on.
-fn pixels(sfc: *z2d.Surface) []z2d.pixel.RGBA {
-    return sfc.image_surface_rgba.buf;
+///
+/// z2d keeps a surface's buffer as bytes, each row padded to a multiple of
+/// four. A pixel here is four bytes, so a row is never padded and the buffer
+/// is exactly the pixels, row after row.
+pub fn pixels(sfc: *const z2d.Surface) []z2d.pixel.RGBA {
+    return @ptrCast(sfc.image_surface_rgba.buf);
 }
 
 /// Zero every pixel outside `box`. §15.7.6: a primitive's subregion is a hard
@@ -401,14 +405,14 @@ fn surfaceOf(gpa: Allocator, w: i32, h: i32) !z2d.Surface {
 
 fn at(sfc: *z2d.Surface, x: i32, y: i32) z2d.pixel.RGBA {
     const w = sfc.getWidth();
-    return sfc.image_surface_rgba.buf[@intCast(y * w + x)];
+    return pixels(sfc)[@intCast(y * w + x)];
 }
 
 test "a box blur of a single lit pixel spreads it and keeps its weight" {
     const gpa = testing.allocator;
     var sfc = try surfaceOf(gpa, 33, 1);
     defer sfc.deinit(gpa);
-    sfc.image_surface_rgba.buf[16] = .{ .r = 255, .g = 255, .b = 255, .a = 255 };
+    pixels(&sfc)[16] = .{ .r = 255, .g = 255, .b = 255, .a = 255 };
 
     try gaussianBlur(gpa, &sfc, extent(&sfc), 2.0, 0);
 
@@ -427,24 +431,24 @@ test "a blur of nothing is nothing, and a zero deviation changes nothing" {
     const gpa = testing.allocator;
     var sfc = try surfaceOf(gpa, 8, 8);
     defer sfc.deinit(gpa);
-    sfc.image_surface_rgba.buf[27] = .{ .r = 10, .g = 20, .b = 30, .a = 40 };
+    pixels(&sfc)[27] = .{ .r = 10, .g = 20, .b = 30, .a = 40 };
 
     // §15.17: a `stdDeviation` of zero disables the primitive, which is not
     // the same as it being an error.
     try gaussianBlur(gpa, &sfc, extent(&sfc), 0, 0);
-    try testing.expectEqual(@as(u8, 40), sfc.image_surface_rgba.buf[27].a);
+    try testing.expectEqual(@as(u8, 40), pixels(&sfc)[27].a);
 
     // And one small enough that the box comes out empty does the same rather
     // than dividing by zero.
     try gaussianBlur(gpa, &sfc, extent(&sfc), 0.01, 0.01);
-    try testing.expectEqual(@as(u8, 40), sfc.image_surface_rgba.buf[27].a);
+    try testing.expectEqual(@as(u8, 40), pixels(&sfc)[27].a);
 }
 
 test "a blur runs on each axis independently" {
     const gpa = testing.allocator;
     var sfc = try surfaceOf(gpa, 17, 17);
     defer sfc.deinit(gpa);
-    sfc.image_surface_rgba.buf[8 * 17 + 8] = .{ .r = 255, .g = 255, .b = 255, .a = 255 };
+    pixels(&sfc)[8 * 17 + 8] = .{ .r = 255, .g = 255, .b = 255, .a = 255 };
 
     // `stdDeviation="2 0"` is horizontal only, which is the case a filter on a
     // rotated element makes visible: it blurs along the canvas rather than
@@ -460,8 +464,8 @@ test "the color space round trip leaves alpha alone and is applied unpremultipli
     defer sfc.deinit(gpa);
     // Opaque mid gray, and the same gray at half alpha -- premultiplied, so
     // its stored value is half as big.
-    sfc.image_surface_rgba.buf[0] = .{ .r = 128, .g = 128, .b = 128, .a = 255 };
-    sfc.image_surface_rgba.buf[1] = .{ .r = 64, .g = 64, .b = 64, .a = 128 };
+    pixels(&sfc)[0] = .{ .r = 128, .g = 128, .b = 128, .a = 255 };
+    pixels(&sfc)[1] = .{ .r = 64, .g = 64, .b = 64, .a = 128 };
 
     toLinear(&sfc);
     try testing.expectEqual(@as(u8, 255), at(&sfc, 0, 0).a);
@@ -481,7 +485,7 @@ test "a transparent pixel has no color to convert" {
     const gpa = testing.allocator;
     var sfc = try surfaceOf(gpa, 1, 1);
     defer sfc.deinit(gpa);
-    sfc.image_surface_rgba.buf[0] = .{ .r = 0, .g = 0, .b = 0, .a = 0 };
+    pixels(&sfc)[0] = .{ .r = 0, .g = 0, .b = 0, .a = 0 };
     toLinear(&sfc);
     try testing.expectEqual(z2d.pixel.RGBA{ .r = 0, .g = 0, .b = 0, .a = 0 }, at(&sfc, 0, 0));
 }
@@ -490,7 +494,7 @@ test "a subregion is a hard edge" {
     const gpa = testing.allocator;
     var sfc = try surfaceOf(gpa, 8, 8);
     defer sfc.deinit(gpa);
-    @memset(sfc.image_surface_rgba.buf, .{ .r = 255, .g = 255, .b = 255, .a = 255 });
+    @memset(pixels(&sfc), .{ .r = 255, .g = 255, .b = 255, .a = 255 });
 
     clipTo(&sfc, .{ .x0 = 2, .y0 = 3, .x1 = 6, .y1 = 5 });
     try testing.expectEqual(@as(u8, 255), at(&sfc, 2, 3).a);
@@ -504,9 +508,9 @@ test "an empty subregion covers nothing at all" {
     const gpa = testing.allocator;
     var sfc = try surfaceOf(gpa, 4, 4);
     defer sfc.deinit(gpa);
-    @memset(sfc.image_surface_rgba.buf, .{ .r = 255, .g = 255, .b = 255, .a = 255 });
+    @memset(pixels(&sfc), .{ .r = 255, .g = 255, .b = 255, .a = 255 });
     clipTo(&sfc, .{ .x0 = 2, .y0 = 2, .x1 = 2, .y1 = 3 });
-    for (sfc.image_surface_rgba.buf) |px| try testing.expectEqual(@as(u8, 0), px.a);
+    for (pixels(&sfc)) |px| try testing.expectEqual(@as(u8, 0), px.a);
 }
 
 test "an offset moves the picture and leaves transparency behind it" {
@@ -515,7 +519,7 @@ test "an offset moves the picture and leaves transparency behind it" {
     defer src.deinit(gpa);
     var dst = try surfaceOf(gpa, 8, 8);
     defer dst.deinit(gpa);
-    src.image_surface_rgba.buf[2 * 8 + 3] = .{ .r = 9, .g = 9, .b = 9, .a = 99 };
+    pixels(&src)[2 * 8 + 3] = .{ .r = 9, .g = 9, .b = 9, .a = 99 };
 
     offset(&dst, &src, 2, 1);
     try testing.expectEqual(@as(u8, 99), at(&dst, 5, 3).a);
@@ -523,7 +527,7 @@ test "an offset moves the picture and leaves transparency behind it" {
 
     // Shifted off the canvas entirely rather than wrapping round it.
     offset(&dst, &src, -100, 0);
-    for (dst.image_surface_rgba.buf) |px| try testing.expectEqual(@as(u8, 0), px.a);
+    for (pixels(&dst)) |px| try testing.expectEqual(@as(u8, 0), px.a);
 }
 
 test "a flood fills its subregion and nothing else" {
@@ -541,7 +545,7 @@ test "SourceAlpha keeps the shape and throws the color away" {
     const gpa = testing.allocator;
     var sfc = try surfaceOf(gpa, 2, 1);
     defer sfc.deinit(gpa);
-    sfc.image_surface_rgba.buf[0] = .{ .r = 200, .g = 100, .b = 50, .a = 200 };
+    pixels(&sfc)[0] = .{ .r = 200, .g = 100, .b = 50, .a = 200 };
     alphaOnly(&sfc);
     try testing.expectEqual(z2d.pixel.RGBA{ .r = 0, .g = 0, .b = 0, .a = 200 }, at(&sfc, 0, 0));
 }

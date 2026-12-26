@@ -2048,7 +2048,7 @@ fn runOne(gpa: Allocator, target: *z2d.Surface, f: Filtered) Error!void {
     // §15.7.1's empty filter, and a region with no pixels in it, come to the
     // same thing: the element draws nothing.
     if (n == 0 or f.region.isEmpty()) {
-        @memset(target.image_surface_rgba.buf, clear);
+        @memset(image.pixels(target), clear);
         return;
     }
 
@@ -2064,7 +2064,7 @@ fn runOne(gpa: Allocator, target: *z2d.Surface, f: Filtered) Error!void {
     const out = &chain.results[n - 1].?;
     if (chain.spaces[n - 1] != .srgb) image.toSrgb(out);
     image.clipTo(out, f.region);
-    @memcpy(target.image_surface_rgba.buf, out.image_surface_rgba.buf);
+    @memcpy(image.pixels(target), image.pixels(out));
 }
 
 /// One input, resolved: a surface somebody else owns and the subregion its
@@ -2674,10 +2674,10 @@ fn floodPixel(c: color.Color, opacity: f64, space: filter.ColorSpace) z2d.pixel.
         .linear_rgb => .{ image.linearize(c.r), image.linearize(c.g), image.linearize(c.b) },
     };
     return z2d.pixel.RGBA.fromClamped(
-        @as(f64, @floatFromInt(in_space[0])) / 255.0,
-        @as(f64, @floatFromInt(in_space[1])) / 255.0,
-        @as(f64, @floatFromInt(in_space[2])) / 255.0,
-        alpha,
+        @floatCast(@as(f64, @floatFromInt(in_space[0])) / 255.0),
+        @floatCast(@as(f64, @floatFromInt(in_space[1])) / 255.0),
+        @floatCast(@as(f64, @floatFromInt(in_space[2])) / 255.0),
+        @floatCast(alpha),
     );
 }
 
@@ -2726,10 +2726,10 @@ fn fadeColor(c: color.Color, alpha: f64) ?z2d.Pixel {
     const a = c.alpha * alpha;
     if (a <= 0) return null;
     return .{ .rgba = .fromClamped(
-        @as(f64, @floatFromInt(c.r)) / 255.0,
-        @as(f64, @floatFromInt(c.g)) / 255.0,
-        @as(f64, @floatFromInt(c.b)) / 255.0,
-        a,
+        @floatCast(@as(f64, @floatFromInt(c.r)) / 255.0),
+        @floatCast(@as(f64, @floatFromInt(c.g)) / 255.0),
+        @floatCast(@as(f64, @floatFromInt(c.b)) / 255.0),
+        @floatCast(a),
     ) };
 }
 
@@ -4485,24 +4485,26 @@ fn buildText(
 
     if (place.count == 0) return;
 
-    const baseline = font.baselineOffset(size);
     const glyphs = layout.glyphs.items[place.first..][0..place.count];
     if (place.whole) {
-        // §10.4: a `<text>`'s `y` is the **baseline**. z2d places a run by the
-        // top of its em box, one em above, because the glyph outline is
-        // reflected about the em box rather than about the baseline. Passing
-        // the baseline straight through puts every line one font-size down
-        // the page, which looks like a plausible picture and is the wrong one.
-        var all = z2d.text.outline(gpa, &font, collapsed, glyphs[0].x, glyphs[0].y - baseline, .{
+        // §10.4: a `<text>`'s `y` is the **baseline**, so z2d is asked to
+        // put its origin there. Left to its default it places a run by the
+        // top of the ascender, which puts every line most of a font-size down
+        // the page, and that looks like a plausible picture and is the wrong
+        // one.
+        var shaped = z2d.text.shape(gpa, &font, collapsed, glyphs[0].x, glyphs[0].y, .{
+            .mode = .path_only,
             .size = size,
             .transformation = ctm,
+            .glyph_orientation = .baseline,
         }) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             // Every other way this fails is the font or the string being
             // something the shaper cannot read.
             else => return error.BadFont,
         };
-        defer all.deinit(gpa);
+        defer shaped.deinit(gpa);
+        const all = shaped.path();
         // A run of text is as many nodes as its glyphs need, and a document
         // can always write more text. Without this the budget would be the
         // one thing text did not answer to.
@@ -4519,14 +4521,17 @@ fn buildText(
         var placement = ctm.translate(g.x, g.y);
         if (g.rotate != 0) placement = placement.rotate(g.rotate * std.math.pi / 180.0);
         if (g.scale != 1) placement = placement.scale(g.scale, 1);
-        var one = z2d.text.outline(gpa, &font, collapsed[g.start..g.end], 0, -baseline, .{
+        var shaped = z2d.text.shape(gpa, &font, collapsed[g.start..g.end], 0, 0, .{
+            .mode = .path_only,
             .size = size,
             .transformation = placement,
+            .glyph_orientation = .baseline,
         }) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             else => return error.BadFont,
         };
-        defer one.deinit(gpa);
+        defer shaped.deinit(gpa);
+        const one = shaped.path();
         try withinBudget(p, one.nodes.items.len, build_opts);
         try document.checkInRange(one.nodes.items);
         try p.nodes.appendSlice(gpa, one.nodes.items);
@@ -4643,10 +4648,16 @@ fn spacingAfter(run: shapes.Text, glyph: []const u8) f64 {
 /// memory reported as that. Everything else it can say is the font or the
 /// string being something it cannot read.
 fn measureText(gpa: Allocator, font: *z2d.font.Font, utf8: []const u8, opts: z2d.text.ShowTextOptions) Error!f64 {
-    return z2d.text.measure(gpa, font, utf8, opts) catch |err| switch (err) {
-        error.OutOfMemory => error.OutOfMemory,
-        else => error.BadFont,
+    var shaped = z2d.text.shape(gpa, font, utf8, 0, 0, .{
+        .mode = .extents_only,
+        .size = opts.size,
+        .transformation = opts.transformation,
+    }) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return error.BadFont,
     };
+    defer shaped.deinit(gpa);
+    return shaped.extents().advance;
 }
 
 /// The step from one glyph's origin to the next, kerning included.
@@ -4818,7 +4829,30 @@ const TextMetrics = struct {
 
 /// `textMetrics` for a loaded face.
 fn metricsOf(font: *const z2d.font.Font, size: f64) TextMetrics {
-    return textMetrics(font.metrics(), font.meta.units_per_em, font.meta.ascender, font.meta.descender, size);
+    const reach = hheaReach(font);
+    return textMetrics(font.metrics(), font.meta.units_per_em, reach.ascender, reach.descender, size);
+}
+
+/// How far a face says it reaches above and below the baseline, in font
+/// units, as its `hhea` table records it.
+///
+/// Read here rather than taken from z2d, which prefers the `OS/2` table's
+/// typographic ascender and descender when a face has one. Those are a
+/// different pair of numbers in most faces, and `hhea` is the pair resvg
+/// places baselines and decorations by, so it is the pair that keeps
+/// `dominant-baseline` and `text-decoration` where the oracle draws them.
+/// A face too short to hold the two numbers falls back to z2d's.
+fn hheaReach(font: *const z2d.font.Font) struct { ascender: i16, descender: i16 } {
+    const bytes = font.file.buffer;
+    const at: usize = @as(usize, font.dir.hhea) + 4;
+    if (font.dir.hhea == 0 or at > bytes.len or bytes.len - at < 4) return .{
+        .ascender = font.meta.vertical_metrics.ascender,
+        .descender = font.meta.vertical_metrics.descender,
+    };
+    return .{
+        .ascender = std.mem.readInt(i16, bytes[at..][0..2], .big),
+        .descender = std.mem.readInt(i16, bytes[at + 2 ..][0..2], .big),
+    };
 }
 
 /// A face's metrics scaled to `size`, with a default for each one the face
@@ -5462,10 +5496,10 @@ fn fadePixel(px: z2d.Pixel, alpha: f64) ?z2d.Pixel {
     if (alpha <= 0) return null;
     const straight = z2d.pixel.RGBA.fromPixel(px).demultiply();
     return .{ .rgba = .fromClamped(
-        @as(f64, @floatFromInt(straight.r)) / 255.0,
-        @as(f64, @floatFromInt(straight.g)) / 255.0,
-        @as(f64, @floatFromInt(straight.b)) / 255.0,
-        @as(f64, @floatFromInt(straight.a)) / 255.0 * alpha,
+        @floatCast(@as(f64, @floatFromInt(straight.r)) / 255.0),
+        @floatCast(@as(f64, @floatFromInt(straight.g)) / 255.0),
+        @floatCast(@as(f64, @floatFromInt(straight.b)) / 255.0),
+        @floatCast(@as(f64, @floatFromInt(straight.a)) / 255.0 * alpha),
     ) };
 }
 
@@ -5929,7 +5963,7 @@ test "a filter naming nothing draws nothing at all" {
     }) |src| {
         var surface = try render(gpa, src, .{ .width = 8, .height = 8 });
         defer surface.deinit(gpa);
-        for (surface.image_surface_rgba.buf) |px| try testing.expectEqual(@as(u8, 0), px.a);
+        for (image.pixels(&surface)) |px| try testing.expectEqual(@as(u8, 0), px.a);
     }
 
     // `none` asks for no filter at all, which is not the same as asking for
@@ -5940,7 +5974,7 @@ test "a filter naming nothing draws nothing at all" {
         .{ .width = 8, .height = 8 },
     );
     defer surface.deinit(gpa);
-    try testing.expectEqual(@as(u8, 255), surface.image_surface_rgba.buf[0].a);
+    try testing.expectEqual(@as(u8, 255), image.pixels(&surface)[0].a);
 }
 
 test "a primitive this does not implement is refused" {
@@ -5986,7 +6020,7 @@ test "a blur spreads a shape and the filter region cuts it off" {
 
     const at = struct {
         fn f(sfc: *z2d.Surface, x: i32, y: i32) u8 {
-            return sfc.image_surface_rgba.buf[@intCast(y * sfc.getWidth() + x)].a;
+            return image.pixels(sfc)[@intCast(y * sfc.getWidth() + x)].a;
         }
     }.f;
 
@@ -6020,7 +6054,7 @@ test "a drop shadow is an offset flood cut to the blurred alpha, merged under th
 
     const px = struct {
         fn f(sfc: *z2d.Surface, x: i32, y: i32) z2d.pixel.RGBA {
-            return sfc.image_surface_rgba.buf[@intCast(y * sfc.getWidth() + x)];
+            return image.pixels(sfc)[@intCast(y * sfc.getWidth() + x)];
         }
     }.f;
 
@@ -6059,7 +6093,7 @@ test "a filter runs in linearRGB unless the document says otherwise" {
 
     const mid = struct {
         fn f(sfc: *z2d.Surface) u8 {
-            return sfc.image_surface_rgba.buf[@intCast(8 * sfc.getWidth() + 16)].r;
+            return image.pixels(sfc)[@intCast(8 * sfc.getWidth() + 16)].r;
         }
     }.f;
     // In sRGB the boundary lands near half of 255; in linearRGB it lands far

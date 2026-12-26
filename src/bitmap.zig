@@ -373,7 +373,7 @@ test "a data URL is decoded to premultiplied RGBA" {
     const b = try cache.get(testing.allocator, test_key, "data:image/png;base64," ++ red_png_base64, null);
     try testing.expectEqual(@as(u32, 1), b.width());
     try testing.expectEqual(@as(u32, 1), b.height());
-    const px = b.levels.items[0].image_surface_rgba.buf[0];
+    const px = @import("image.zig").pixels(&b.levels.items[0])[0];
     try testing.expectEqual(z2d.pixel.RGBA{ .r = 255, .g = 0, .b = 0, .a = 255 }, px);
     // Asked for again, it is the same decode.
     try testing.expectEqual(b, try cache.get(testing.allocator, test_key, "ignored", null));

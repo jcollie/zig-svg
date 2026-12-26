@@ -61,7 +61,7 @@ fn eachPixel(sfc: *z2d.Surface, box: image.PixelBox, ctx: anytype, comptime f: f
     const clipped = box.intersect(image.extent(sfc));
     if (clipped.isEmpty()) return;
     const w = sfc.getWidth();
-    const buf = sfc.image_surface_rgba.buf;
+    const buf = image.pixels(sfc);
     var y = clipped.y0;
     while (y < clipped.y1) : (y += 1) {
         const row = buf[@intCast(y * w + clipped.x0)..@intCast(y * w + clipped.x1)];
@@ -164,7 +164,7 @@ fn eachPair(
     while (y < clipped.y1) : (y += 1) {
         const lo: usize = @intCast(y * w + clipped.x0);
         const hi: usize = @intCast(y * w + clipped.x1);
-        for (out.image_surface_rgba.buf[lo..hi], a.image_surface_rgba.buf[lo..hi], b.image_surface_rgba.buf[lo..hi]) |*o, pa, pb| {
+        for (image.pixels(out)[lo..hi], image.pixels(a)[lo..hi], image.pixels(b)[lo..hi]) |*o, pa, pb| {
             o.* = f(ctx, pa, pb);
         }
     }
@@ -370,8 +370,8 @@ pub fn tile(out: *z2d.Surface, in: *z2d.Surface, tile_box: image.PixelBox, box: 
     const tw = t.x1 - t.x0;
     const th = t.y1 - t.y0;
     const w = out.getWidth();
-    const src = in.image_surface_rgba.buf;
-    const dst = out.image_surface_rgba.buf;
+    const src = image.pixels(in);
+    const dst = image.pixels(out);
     var y = clipped.y0;
     while (y < clipped.y1) : (y += 1) {
         const sy = t.y0 + @mod(y - t.y0, th);
@@ -395,8 +395,8 @@ pub fn tile(out: *z2d.Surface, in: *z2d.Surface, tile_box: image.PixelBox, box: 
 pub fn morphology(gpa: std.mem.Allocator, out: *z2d.Surface, in: *const z2d.Surface, dilate: bool, rx: u32, ry: u32) std.mem.Allocator.Error!void {
     const w: usize = @intCast(out.getWidth());
     const h: usize = @intCast(out.getHeight());
-    const src = in.image_surface_rgba.buf;
-    const dst = out.image_surface_rgba.buf;
+    const src = image.pixels(in);
+    const dst = image.pixels(out);
     const longest = @max(w, h);
     const rmax = @max(@min(rx, w), @min(ry, h));
     // One line, padded by the radius either side, and the two running
@@ -496,8 +496,8 @@ pub fn convolve(
     const clipped = box.intersect(b);
     if (clipped.isEmpty()) return;
     const w = in.getWidth();
-    const src = in.image_surface_rgba.buf;
-    const dst = out.image_surface_rgba.buf;
+    const src = image.pixels(in);
+    const dst = image.pixels(out);
     const ox: i32 = @intCast(c.order_x);
     const oy: i32 = @intCast(c.order_y);
     const tx: i32 = @intCast(c.target_x);
@@ -575,9 +575,9 @@ pub fn displace(
     const clipped = box.intersect(b);
     if (clipped.isEmpty()) return;
     const w = in.getWidth();
-    const src = in.image_surface_rgba.buf;
-    const m = map.image_surface_rgba.buf;
-    const dst = out.image_surface_rgba.buf;
+    const src = image.pixels(in);
+    const m = image.pixels(map);
+    const dst = image.pixels(out);
     var y = clipped.y0;
     while (y < clipped.y1) : (y += 1) {
         var x = clipped.x0;
@@ -622,7 +622,7 @@ pub fn turbulence(out: *z2d.Surface, box: image.PixelBox, t: filter.Turbulence, 
     if (clipped.isEmpty() or !(space.scale_x > 0) or !(space.scale_y > 0)) return;
     const noise: Noise = .init(t.seed);
     const w = out.getWidth();
-    const dst = out.image_surface_rgba.buf;
+    const dst = image.pixels(out);
     // The stitching stitch_tile is the subregion, taken into user space.
     const stitch_tile: [4]f64 = .{
         (@as(f64, @floatFromInt(clipped.x0)) - space.origin_x) / space.scale_x,
@@ -835,8 +835,8 @@ pub fn light(out: *z2d.Surface, in: *const z2d.Surface, bounds: image.PixelBox, 
     const clipped = box.intersect(b);
     if (clipped.isEmpty()) return;
     const w = in.getWidth();
-    const src = in.image_surface_rgba.buf;
-    const dst = out.image_surface_rgba.buf;
+    const src = image.pixels(in);
+    const dst = image.pixels(out);
     const alphaAt = struct {
         fn f(buf: []const RGBA, width: i32, x: i32, y: i32) f64 {
             return @as(f64, @floatFromInt(buf[@intCast(y * width + x)].a)) / 255;
@@ -964,7 +964,7 @@ fn tintPixel(px: RGBA, mask: RGBA) RGBA {
 
 fn surfaceOf(px: RGBA) !z2d.Surface {
     const sfc = try z2d.Surface.init(.image_surface_rgba, testing.allocator, 2, 1);
-    @memset(sfc.image_surface_rgba.buf, px);
+    @memset(image.pixels(&sfc), px);
     return sfc;
 }
 
@@ -980,11 +980,11 @@ test "a color matrix works on color with the alpha divided out" {
         0, 0, 0, 1, 0.25,
     };
     colorMatrix(&sfc, .{ .x0 = 0, .y0 = 0, .x1 = 1, .y1 = 1 }, &m);
-    const px = sfc.image_surface_rgba.buf[0];
+    const px = image.pixels(&sfc)[0];
     // Alpha 128/255 + 0.25 is 0.752, so green at full strength is 192.
     try testing.expectEqual(RGBA{ .r = 0, .g = 192, .b = 0, .a = 192 }, px);
     // Outside the box, untouched.
-    try testing.expectEqual(RGBA{ .r = 128, .g = 0, .b = 0, .a = 128 }, sfc.image_surface_rgba.buf[1]);
+    try testing.expectEqual(RGBA{ .r = 128, .g = 0, .b = 0, .a = 128 }, image.pixels(&sfc)[1]);
 }
 
 test "a matrix can make a transparent pixel opaque" {
@@ -994,7 +994,7 @@ test "a matrix can make a transparent pixel opaque" {
     m[4] = 1;
     m[19] = 1;
     colorMatrix(&sfc, image.extent(&sfc), &m);
-    try testing.expectEqual(RGBA{ .r = 255, .g = 0, .b = 0, .a = 255 }, sfc.image_surface_rgba.buf[0]);
+    try testing.expectEqual(RGBA{ .r = 255, .g = 0, .b = 0, .a = 255 }, image.pixels(&sfc)[0]);
 }
 
 test "each transfer function, at the points §15.11 defines it by" {
@@ -1024,7 +1024,7 @@ test "a component transfer clamps what its functions give" {
         .{},
     };
     componentTransfer(&sfc, image.extent(&sfc), &funcs, &.{});
-    try testing.expectEqual(RGBA{ .r = 255, .g = 0, .b = 128, .a = 255 }, sfc.image_surface_rgba.buf[0]);
+    try testing.expectEqual(RGBA{ .r = 255, .g = 0, .b = 128, .a = 255 }, image.pixels(&sfc)[0]);
 }
 
 fn pairOf(a: RGBA, b: RGBA) !struct { z2d.Surface, z2d.Surface, z2d.Surface } {
@@ -1049,7 +1049,7 @@ test "each Porter-Duff operator keeps what §15.12 says it keeps" {
         defer b.deinit(testing.allocator);
         defer out.deinit(testing.allocator);
         composite(&out, &a, &b, image.extent(&out), case[0], @splat(0));
-        try testing.expectEqual(case[1], out.image_surface_rgba.buf[0]);
+        try testing.expectEqual(case[1], image.pixels(&out)[0]);
     }
 }
 
@@ -1062,10 +1062,10 @@ test "arithmetic clamps, and keeps the color under the alpha" {
     defer b.deinit(testing.allocator);
     defer out.deinit(testing.allocator);
     composite(&out, &a, &b, image.extent(&out), .arithmetic, .{ -0.5, 1, 0, 0 });
-    try testing.expectEqual(RGBA{ .r = 128, .g = 0, .b = 0, .a = 128 }, out.image_surface_rgba.buf[0]);
+    try testing.expectEqual(RGBA{ .r = 128, .g = 0, .b = 0, .a = 128 }, image.pixels(&out)[0]);
     // And past one it clamps.
     composite(&out, &a, &b, image.extent(&out), .arithmetic, .{ 0, 2, 2, 0.5 });
-    try testing.expectEqual(RGBA{ .r = 255, .g = 128, .b = 128, .a = 255 }, out.image_surface_rgba.buf[0]);
+    try testing.expectEqual(RGBA{ .r = 255, .g = 128, .b = 128, .a = 255 }, image.pixels(&out)[0]);
 }
 
 test "blending an opaque source over an opaque backdrop is the mode's color" {
@@ -1088,7 +1088,7 @@ test "blending an opaque source over an opaque backdrop is the mode's color" {
         defer b.deinit(testing.allocator);
         defer out.deinit(testing.allocator);
         blend(&out, &a, &b, image.extent(&out), case[0]);
-        const got = out.image_surface_rgba.buf[0];
+        const got = image.pixels(&out)[0];
         errdefer std.debug.print("{t}: {any}\n", .{ case[0], got });
         try testing.expect(@abs(@as(i32, got.r) - case[1].r) <= 1);
         try testing.expect(@abs(@as(i32, got.g) - case[1].g) <= 1);
@@ -1106,7 +1106,7 @@ test "a blend over nothing is the source, and nothing over a backdrop is the bac
         defer b.deinit(testing.allocator);
         defer out.deinit(testing.allocator);
         blend(&out, &a, &b, image.extent(&out), .multiply);
-        const got = out.image_surface_rgba.buf[0];
+        const got = image.pixels(&out)[0];
         try testing.expect(@abs(@as(i32, got.r) - case[2].r) <= 1);
         try testing.expect(@abs(@as(i32, got.g) - case[2].g) <= 1);
         try testing.expectEqual(case[2].a, got.a);
@@ -1119,12 +1119,12 @@ test "a tile repeats the input's subregion, lined up with where it was" {
     defer in.deinit(gpa);
     var out = try z2d.Surface.init(.image_surface_rgba, gpa, 6, 1);
     defer out.deinit(gpa);
-    const buf = in.image_surface_rgba.buf;
+    const buf = image.pixels(&in);
     buf[2] = .{ .r = 1, .g = 0, .b = 0, .a = 255 };
     buf[3] = .{ .r = 2, .g = 0, .b = 0, .a = 255 };
     tile(&out, &in, .{ .x0 = 2, .y0 = 0, .x1 = 4, .y1 = 1 }, image.extent(&out));
     var reds: [6]u8 = undefined;
-    for (out.image_surface_rgba.buf, &reds) |px, *r| r.* = px.r;
+    for (image.pixels(&out), &reds) |px, *r| r.* = px.r;
     try testing.expectEqualSlices(u8, &.{ 1, 2, 1, 2, 1, 2 }, &reds);
 }
 
@@ -1132,7 +1132,7 @@ test "morphology takes the extreme over a centered window, the edge taking no pa
     const gpa = testing.allocator;
     var in = try z2d.Surface.init(.image_surface_rgba, gpa, 9, 1);
     defer in.deinit(gpa);
-    const buf = in.image_surface_rgba.buf;
+    const buf = image.pixels(&in);
     // Opaque from 3 to 5, and one brighter pixel at 4.
     for (buf[3..6]) |*px| px.* = .{ .r = 10, .g = 0, .b = 0, .a = 255 };
     buf[4].r = 200;
@@ -1142,37 +1142,37 @@ test "morphology takes the extreme over a centered window, the edge taking no pa
     defer out.deinit(gpa);
     try morphology(gpa, &out, &in, true, 1, 0);
     var alphas: [9]u8 = undefined;
-    for (out.image_surface_rgba.buf, &alphas) |px, *a| a.* = px.a;
+    for (image.pixels(&out), &alphas) |px, *a| a.* = px.a;
     try testing.expectEqualSlices(u8, &.{ 255, 255, 255, 255, 255, 255, 255, 0, 0 }, &alphas);
-    try testing.expectEqual(@as(u8, 200), out.image_surface_rgba.buf[5].r);
+    try testing.expectEqual(@as(u8, 200), image.pixels(&out)[5].r);
 
     try morphology(gpa, &out, &in, false, 1, 0);
-    for (out.image_surface_rgba.buf, &alphas) |px, *a| a.* = px.a;
+    for (image.pixels(&out), &alphas) |px, *a| a.* = px.a;
     // Pixel 0 keeps its alpha: past the edge counts for nothing.
     try testing.expectEqualSlices(u8, &.{ 0, 0, 0, 0, 255, 0, 0, 0, 0 }, &alphas);
-    try testing.expectEqual(@as(u8, 10), out.image_surface_rgba.buf[4].r);
+    try testing.expectEqual(@as(u8, 10), image.pixels(&out)[4].r);
 }
 
 test "a radius wider than the picture is the extreme over all of it" {
     const gpa = testing.allocator;
     var in = try z2d.Surface.init(.image_surface_rgba, gpa, 3, 3);
     defer in.deinit(gpa);
-    in.image_surface_rgba.buf[4] = .{ .r = 9, .g = 9, .b = 9, .a = 9 };
+    image.pixels(&in)[4] = .{ .r = 9, .g = 9, .b = 9, .a = 9 };
     var out = try in.clone(gpa);
     defer out.deinit(gpa);
     try morphology(gpa, &out, &in, true, 1000, 1000);
-    for (out.image_surface_rgba.buf) |px| try testing.expectEqual(@as(u8, 9), px.a);
+    for (image.pixels(&out)) |px| try testing.expectEqual(@as(u8, 9), px.a);
 }
 
 fn convolveOne(kernel: []const f64, c: filter.ConvolveMatrix, row: []const RGBA) ![]RGBA {
     const gpa = testing.allocator;
     var in = try z2d.Surface.init(.image_surface_rgba, gpa, @intCast(row.len), 1);
     defer in.deinit(gpa);
-    @memcpy(in.image_surface_rgba.buf, row);
+    @memcpy(image.pixels(&in), row);
     var out = try in.clone(gpa);
     defer out.deinit(gpa);
     convolve(&out, &in, image.extent(&in), image.extent(&in), c, kernel);
-    return gpa.dupe(RGBA, out.image_surface_rgba.buf);
+    return gpa.dupe(RGBA, image.pixels(&out));
 }
 
 const opaque_grey = [_]RGBA{
@@ -1256,18 +1256,18 @@ test "a displacement fetches from a half-scale step either way, and nothing past
     const gpa = testing.allocator;
     var in = try z2d.Surface.init(.image_surface_rgba, gpa, 8, 1);
     defer in.deinit(gpa);
-    for (in.image_surface_rgba.buf, 0..) |*px, i| px.* = .{ .r = @intCast(i * 10), .g = 0, .b = 0, .a = 255 };
+    for (image.pixels(&in), 0..) |*px, i| px.* = .{ .r = @intCast(i * 10), .g = 0, .b = 0, .a = 255 };
     var map = try z2d.Surface.init(.image_surface_rgba, gpa, 8, 1);
     defer map.deinit(gpa);
     // Red full is a half forward; half-transparent red at full strength,
     // straight, is the same -- the map is read with its alpha divided out.
     // Green at a half is no step at all, so the y channel stays put.
-    @memset(map.image_surface_rgba.buf, .{ .r = 255, .g = 128, .b = 0, .a = 255 });
-    map.image_surface_rgba.buf[1] = .{ .r = 128, .g = 64, .b = 0, .a = 128 };
+    @memset(image.pixels(&map), .{ .r = 255, .g = 128, .b = 0, .a = 255 });
+    image.pixels(&map)[1] = .{ .r = 128, .g = 64, .b = 0, .a = 128 };
     var out = try z2d.Surface.init(.image_surface_rgba, gpa, 8, 1);
     defer out.deinit(gpa);
     displace(&out, &in, &map, image.extent(&in), image.extent(&in), .{ 4, 4 }, 0, 1);
-    const got = out.image_surface_rgba.buf;
+    const got = image.pixels(&out);
     try testing.expectEqual(@as(u8, 20), got[0].r);
     try testing.expectEqual(@as(u8, 30), got[1].r);
     try testing.expectEqual(@as(u8, 70), got[5].r);
@@ -1312,11 +1312,11 @@ fn lit(alpha: []const u8, width: i32, l: Lighting) ![]RGBA {
     const h: i32 = @intCast(@divExact(@as(i32, @intCast(alpha.len)), width));
     var in = try z2d.Surface.init(.image_surface_rgba, gpa, width, h);
     defer in.deinit(gpa);
-    for (in.image_surface_rgba.buf, alpha) |*px, a| px.* = .{ .r = 0, .g = 0, .b = 0, .a = a };
+    for (image.pixels(&in), alpha) |*px, a| px.* = .{ .r = 0, .g = 0, .b = 0, .a = a };
     var out = try z2d.Surface.init(.image_surface_rgba, gpa, width, h);
     defer out.deinit(gpa);
     light(&out, &in, image.extent(&in), image.extent(&in), l);
-    return gpa.dupe(RGBA, out.image_surface_rgba.buf);
+    return gpa.dupe(RGBA, image.pixels(&out));
 }
 
 test "a flat surface under a light straight overhead is lit fully, and opaque" {
@@ -1375,5 +1375,5 @@ test "a tint is the color at the mask's strength" {
     var sfc = try surfaceOf(.{ .r = 0, .g = 0, .b = 0, .a = 128 });
     defer sfc.deinit(testing.allocator);
     tint(&sfc, image.extent(&sfc), .{ .r = 255, .g = 0, .b = 128, .a = 255 });
-    try testing.expectEqual(RGBA{ .r = 128, .g = 0, .b = 64, .a = 128 }, sfc.image_surface_rgba.buf[0]);
+    try testing.expectEqual(RGBA{ .r = 128, .g = 0, .b = 64, .a = 128 }, image.pixels(&sfc)[0]);
 }

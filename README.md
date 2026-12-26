@@ -164,10 +164,10 @@ loud failure rather than a quiet one, but it is still a failure, and reading
 the font files before the render is the caller's job.
 
 Two things about placement were not guessable and are worth naming. A
-`<text>`'s `y` is the **baseline**, and z2d places a run by the top of its em
-box — one em above, because the glyph outline is reflected about the em box
-rather than about the baseline. Getting that wrong puts every line one
-font-size down the page, which looks like a plausible picture. And whitespace
+`<text>`'s `y` is the **baseline**, and z2d left to its default places a run
+by the top of its ascender, so it is asked for the baseline instead. Getting
+that wrong puts every line most of a font-size down the page, which looks like
+a plausible picture. And whitespace
 is collapsed the way XML's default `xml:space` asks: text indented across
 several lines in the source draws as one line, which is how documents are
 actually written. `xml:space="preserve"`, on the text or anywhere above it,

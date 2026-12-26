@@ -67,17 +67,17 @@ let
       url = "https://git.jcollie.dev/jeff/zig-vp8/archive/940c92375d7b841a03aa76f5223480834ac03a8f.tar.gz";
       hash = "sha256-pYFG+pqNB3hnSokZAWD4uLEzUxVZR9vaB5WAZOt4CnY=";
     };
-    "z2d-0.13.0-j5P_HgcOEwCzifShvVVP1S6optTVzP9V41fdKvdBAtrM" = fetchZigGit {
+    "z2d-0.14.0-j5P_HrjoFQBckJHl0ADVRCOHTs_o0RNyXctStamHV7uR" = fetchZigGit {
       name = "z2d";
       url = "https://git.jcollie.dev/jeff/z2d.git";
-      rev = "bdde82e8e58a17d9048ee2208c38a2923a6c3e2f";
-      hash = "sha256-kM8ErrKTdWqBs+1RPjYGRW6uoWZmkPviA16hSZaYlow=";
+      rev = "4b02bee41c7cec66f9de51ef3492a15194c0bcc6";
+      hash = "sha256-FcqQb5Cop1nmgx8+uA4uMTgOOPfUXZ6HwXDTmQeQpt4=";
     };
-    "z2dimg-0.2.0-N7PaCVAXJAB9j72gv5wv4s1w0h9EqvpFyfhq9l93sNnw" = fetchZigGit {
+    "z2dimg-0.2.0-N7PaCWU0JADJtA93kJewPGZWmtl2K7ENtwidYGeJ2IsG" = fetchZigGit {
       name = "z2dimg";
       url = "https://git.jcollie.dev/jeff/z2dimg.git";
-      rev = "b37ca34db1ceb4cd47e7e31b80aabe3c6453c37d";
-      hash = "sha256-zyXeorHhymlbFscyCFnJY+/s6vBCJPqWCo/LReRkH9s=";
+      rev = "26454c6b7a999838f952b81968653fdbdb1ae8cc";
+      hash = "sha256-aHSrDBEXCNd58VDbhPllpfgvClWUdWEVnOOt/0z6ZEY=";
     };
     "z46-0.2.0-_AxhwM3SCQCN7AAEg2EYgW28w4bBLqB4cyzxdkuBl1Sk" = fetchZigGit {
       name = "z46";

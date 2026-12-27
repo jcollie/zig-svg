@@ -52,6 +52,10 @@ pub fn main(init: std.process.Init) !void {
     // The names are the document's, and a terminal is a thing that can be
     // written to in more ways than one.
     for (report.items()) |*r| {
+        if (r.span) |span| {
+            const at = std.zig.findLineColumn(src, span.start);
+            std.debug.print("{s}:{d}:{d}: ", .{ input, at.line + 1, at.column + 1 });
+        } else std.debug.print("{s}: ", .{input});
         std.debug.print("removed {t} {t} \"{f}\"", .{ r.kind, r.what, std.zig.fmtString(r.name.slice()) });
         if (r.element.len > 0) std.debug.print(" in <{f}>", .{std.zig.fmtString(r.element.slice())});
         if (r.id.len > 0) std.debug.print(" at #{f}", .{std.zig.fmtString(r.id.slice())});

@@ -910,9 +910,14 @@ if (report.count(.script) > 0) {
     // Whoever uploaded this was up to something.
 }
 for (report.items()) |*r| {
-    std.log.info("{t} {t} {s}", .{ r.kind, r.what, r.name.slice() });
+    std.log.info("{t} {t} {s} at {?d}", .{
+        r.kind, r.what, r.name.slice(), if (r.span) |s| s.start else null,
+    });
 }
 ```
+
+Each removal carries the bytes of `upload` it stood in, as `span`, for a site
+that wants to show somebody what was wrong with their file.
 
 What comes back is a new document, written from the tree out of an allowlist.
 Nothing is copied over because it looked harmless.
@@ -971,8 +976,8 @@ X-Content-Type-Options: nosniff
 
 ```console
 $ zig build svgsanitize -- upload.svg clean.svg
-removed script element "script" in <svg>
-removed script attribute "onload" in <g> at #logo
+upload.svg:3:3: removed script element "script" in <svg>
+upload.svg:2:16: removed script attribute "onload" in <g> at #logo
 ```
 
 ### How it is checked

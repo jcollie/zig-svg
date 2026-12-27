@@ -39,11 +39,11 @@ let
 
   # Every package, by the hash Zig knows it by, as Nix fetches it.
   packages = {
-    "css-0.3.0-d530kOsnLwDzS_ssdPCA9EMTvqgBbQA48-d7NEpoZ2QE" = fetchZigGit {
+    "css-0.4.0-dev-d530kPonLwD0bnNHcLm9jhPzBEP-lIz_GlKPmnP-o6X9" = fetchZigGit {
       name = "css";
       url = "https://git.jcollie.dev/jeff/zig-css.git";
-      rev = "d2bc092cc7e4ea086c95e8fa2f8a442d80b2f9af";
-      hash = "sha256-0I8ZgDpGwJDwwnjU/kZcka7V7Z7O7LnDx7oGnKSATI4=";
+      rev = "4bf129dac4280557b5787c5a5db867d5ebb8302e";
+      hash = "sha256-W9SuYto1yr9Z2PuNFzuwXpEU6Dt314WJO2k62UNuFZQ=";
     };
     "riff-0.3.0-HAfI3hvpAAC0x2BglCLXC8KbAh-2QsqaM7iGWlOdcji3" = fetchzip {
       name = "riff";
@@ -91,11 +91,11 @@ let
       rev = "4d63f8c30eeeb37f0aad9736f04568ec220a8c1a";
       hash = "sha256-2Zlc///zVxZP3XL1hR3W5YJ7aF2J2w0YLE8st7nCUrE=";
     };
-    "ztree-0.2.0-Rb9y2UgvAwCzncq6pNq4zXGmftY8_aDt105v0UUPwJ9N" = fetchZigGit {
+    "ztree-0.3.0-Rb9y2f1jAwC3i9TDqUTopWBAbS2UPX5TOqBGuTl56J02" = fetchZigGit {
       name = "ztree";
       url = "https://git.jcollie.dev/jeff/ztree.git";
-      rev = "abe73163a60e6334039822d7126b9beff1387756";
-      hash = "sha256-swSA2VYfF+g6Xm5q9KV1lyWPPZbiRbfItxxpdCKOc6s=";
+      rev = "ab6223ca6b1759d843ee41f9a00605deeb9d38f3";
+      hash = "sha256-J3ELxbbD2YMHK+3kXL+COR0ivAZthO746j4/FcyzVVM=";
     };
     "zxml-0.2.0-JUQ_3Q-SBAD-11VE1JEXmxXySTAyU0mUDk4C4Lo8sNuS" = fetchZigGit {
       name = "zxml";

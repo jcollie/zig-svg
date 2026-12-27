@@ -13,12 +13,12 @@
             .hash = "zxml-0.2.0-JUQ_3Q-SBAD-11VE1JEXmxXySTAyU0mUDk4C4Lo8sNuS",
         },
         .ztree = .{
-            .url = "git+https://git.jcollie.dev/jeff/ztree.git#abe73163a60e6334039822d7126b9beff1387756",
-            .hash = "ztree-0.2.0-Rb9y2UgvAwCzncq6pNq4zXGmftY8_aDt105v0UUPwJ9N",
+            .url = "git+https://git.jcollie.dev/jeff/ztree.git?ref=v0.3.0#ab6223ca6b1759d843ee41f9a00605deeb9d38f3",
+            .hash = "ztree-0.3.0-Rb9y2f1jAwC3i9TDqUTopWBAbS2UPX5TOqBGuTl56J02",
         },
         .css = .{
-            .url = "git+https://git.jcollie.dev/jeff/zig-css.git#d2bc092cc7e4ea086c95e8fa2f8a442d80b2f9af",
-            .hash = "css-0.3.0-d530kOsnLwDzS_ssdPCA9EMTvqgBbQA48-d7NEpoZ2QE",
+            .url = "git+https://git.jcollie.dev/jeff/zig-css.git#4bf129dac4280557b5787c5a5db867d5ebb8302e",
+            .hash = "css-0.4.0-dev-d530kPonLwD0bnNHcLm9jhPzBEP-lIz_GlKPmnP-o6X9",
         },
         .z2dimg = .{
             .url = "git+https://git.jcollie.dev/jeff/z2dimg.git?ref=v0.3.0#2c861ac1a9e1ae6ce0497bcb50649b721d12ac08",

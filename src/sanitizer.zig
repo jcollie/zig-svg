@@ -167,6 +167,9 @@ pub const Name = struct {
     }
 };
 
+/// A half-open range of bytes.
+pub const Span = ztree.Span;
+
 /// One thing that is not in the output.
 pub const Removal = struct {
     kind: Kind,
@@ -178,6 +181,18 @@ pub const Removal = struct {
     /// The `id` of that element, or of the nearest one around it that has
     /// one; empty when none does.
     id: Name,
+    /// Where it stands in the bytes `sanitize` was given.
+    ///
+    /// All of it: an element is from its `<` to the end of its end tag, and
+    /// an attribute from its name to its closing quote. A property is placed
+    /// by the `style` attribute or the `<style>` it was in and a rule by the
+    /// `<style>`, and anything in an embedded SVG by the attribute that held
+    /// the picture, since the picture's own bytes are not in the document as
+    /// they stand.
+    ///
+    /// Null when it was written nowhere: an attribute the document type gives
+    /// a default for, on an element that did not have it.
+    span: ?Span,
 };
 
 /// What was removed from a document.
@@ -225,7 +240,7 @@ pub fn sanitize(gpa: Allocator, src: []const u8, options: Options) Error![]u8 {
         .entity_bytes = options.limits.max_entity_bytes,
         .rules = max_rules,
     };
-    const made = try sanitizeOne(gpa, src, options, &budget, 0);
+    const made = try sanitizeOne(gpa, src, options, &budget, 0, null);
     return made.bytes;
 }
 
@@ -251,7 +266,7 @@ const Budget = struct {
 
 const Made = struct { bytes: []u8, expanded: u64 };
 
-fn sanitizeOne(gpa: Allocator, src: []const u8, options: Options, budget: *Budget, depth: usize) Error!Made {
+fn sanitizeOne(gpa: Allocator, src: []const u8, options: Options, budget: *Budget, depth: usize, holder: ?Span) Error!Made {
     try prescan(gpa, src, budget);
 
     // The document's own entities are expanded, because Illustrator writes
@@ -273,6 +288,7 @@ fn sanitizeOne(gpa: Allocator, src: []const u8, options: Options, budget: *Budge
         .options = options,
         .budget = budget,
         .depth = depth,
+        .holder = holder,
         .plans = try arena.allocator().alloc(Plan, tree.nodes.items.len),
     };
     defer s.out.deinit(gpa);
@@ -280,13 +296,13 @@ fn sanitizeOne(gpa: Allocator, src: []const u8, options: Options, budget: *Budge
 
     // Whatever stands outside the document element is not in the output at all.
     for (tree.node(tree.root).children.items) |child| switch (tree.node(child).kind) {
-        .comment => s.removed(.metadata, .comment, "", null),
+        .comment => s.removed(.metadata, .comment, "", null, child),
         .pi => {
             // `xml-stylesheet` is how a document names a program, in XSLT, to
             // be run over it.
             const target = tree.node(child).name.local;
             const styles = std.mem.eql(u8, target, "xml-stylesheet");
-            s.removed(if (styles) .load else .metadata, .instruction, target, null);
+            s.removed(if (styles) .load else .metadata, .instruction, target, null, child);
         },
         else => {},
     };
@@ -613,6 +629,8 @@ const Plan = struct {
     /// is the same picture and leaves its id where it was.
     href: ?[]const u8 = null,
     href_is_xlink: bool = false,
+    /// For a `<use>`, the attribute that was read from.
+    href_attr: ztree.NodeId = 0,
     /// For a `<use>`, the element it names.
     target: ?ztree.NodeId = null,
     /// For an `<image>` of an SVG, what that came to when expanded.
@@ -629,6 +647,8 @@ const Sanitizer = struct {
     options: Options,
     budget: *Budget,
     depth: usize,
+    /// For an embedded document, where the attribute that holds it is.
+    holder: ?Span,
     plans: []Plan,
     out: std.ArrayList(u8) = .empty,
     uses_xlink: bool = false,
@@ -636,11 +656,13 @@ const Sanitizer = struct {
 
     // -- reporting -----------------------------------------------------------
 
-    fn removed(s: *Sanitizer, kind: Kind, what: What, name: []const u8, element: ?ztree.NodeId) void {
+    /// `element` is what it was in or on, and `source` the node it is placed
+    /// by.
+    fn removed(s: *Sanitizer, kind: Kind, what: What, name: []const u8, element: ?ztree.NodeId, source: ztree.NodeId) void {
         const report = s.options.report orelse return;
         // Not worth walking up the tree for one that will only be counted.
         if (report.len == report.buf.len) {
-            report.add(.{ .kind = kind, .what = what, .name = .{}, .element = .{}, .id = .{} });
+            report.add(.{ .kind = kind, .what = what, .name = .{}, .element = .{}, .id = .{}, .span = null });
             return;
         }
         var id: []const u8 = "";
@@ -658,6 +680,7 @@ const Sanitizer = struct {
             .name = .of(name),
             .element = .of(if (element) |e| s.tree.node(e).name.local else ""),
             .id = .of(id),
+            .span = if (s.depth > 0) s.holder else s.tree.node(source).span,
         });
     }
 
@@ -683,7 +706,7 @@ const Sanitizer = struct {
                 try s.planElement(child);
             } else {
                 const kind = elementKind(n.name);
-                s.removed(kind, .element, n.name.local, node);
+                s.removed(kind, .element, n.name.local, node, child);
             }
         }
     }
@@ -695,20 +718,23 @@ const Sanitizer = struct {
 
     /// The `href` and then the `xlink:href` of an element, which is the order
     /// a browser prefers them in.
-    const Hrefs = struct { value: ?[]const u8, xlink: bool };
+    const Href = struct { attr: ztree.NodeId, value: []const u8, xlink: bool };
 
-    fn hrefs(s: *Sanitizer, node: ztree.NodeId) [2]Hrefs {
-        return .{
-            .{ .value = s.tree.attributeValue(node, "", "href"), .xlink = false },
-            .{ .value = s.tree.attributeValue(node, xlink_ns, "href"), .xlink = true },
-        };
+    fn hrefs(s: *Sanitizer, node: ztree.NodeId) [2]?Href {
+        var found: [2]?Href = .{ null, null };
+        for (s.tree.node(node).attributes.items) |attr| {
+            const n = s.tree.node(attr);
+            if (n.name.is("", "href")) found[0] = .{ .attr = attr, .value = n.value, .xlink = false };
+            if (n.name.is(xlink_ns, "href")) found[1] = .{ .attr = attr, .value = n.value, .xlink = true };
+        }
+        return found;
     }
 
     fn planImage(s: *Sanitizer, node: ztree.NodeId) Error!void {
-        for (s.hrefs(node)) |h| {
-            const raw_value = h.value orelse continue;
+        for (s.hrefs(node)) |maybe| {
+            const h = maybe orelse continue;
             if (s.plans[node].href != null) return;
-            if (try s.picture(node, raw_value)) |url| {
+            if (try s.picture(node, h.attr)) |url| {
                 s.plans[node].href = url;
                 s.plans[node].href_is_xlink = h.xlink;
             }
@@ -717,16 +743,16 @@ const Sanitizer = struct {
 
     /// An embedded picture as a `data:` URL written afresh, or null when it
     /// is not one that is kept -- which has been reported.
-    fn picture(s: *Sanitizer, node: ztree.NodeId, raw_value: []const u8) Error!?[]const u8 {
-        const t = std.mem.trim(u8, raw_value, &url_padding);
+    fn picture(s: *Sanitizer, node: ztree.NodeId, attr: ztree.NodeId) Error!?[]const u8 {
+        const t = std.mem.trim(u8, s.tree.node(attr).value, &url_padding);
         if (!std.ascii.startsWithIgnoreCase(t, "data:")) {
-            s.removed(urlKind(t, .load), .attribute, "href", node);
+            s.removed(urlKind(t, .load), .attribute, "href", node, attr);
             return null;
         }
         const url = uri.data.Url.parse(s.gpa, t) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             else => {
-                s.removed(.picture, .attribute, "href", node);
+                s.removed(.picture, .attribute, "href", node, attr);
                 return null;
             },
         };
@@ -739,13 +765,13 @@ const Sanitizer = struct {
         else
             false;
         if (!said_svg or s.depth >= s.options.limits.max_picture_depth) {
-            s.removed(.picture, .attribute, "href", node);
+            s.removed(.picture, .attribute, "href", node, attr);
             return null;
         }
         // A limit reached in there is a limit reached: what is embedded
         // spends the same budget. A document that cannot be read is one
         // picture that cannot be, and the rest of the drawing stands.
-        const made = sanitizeOne(s.gpa, url.data, s.options, s.budget, s.depth + 1) catch |err| switch (err) {
+        const made = sanitizeOne(s.gpa, url.data, s.options, s.budget, s.depth + 1, if (s.depth > 0) s.holder else s.tree.node(attr).span) catch |err| switch (err) {
             error.OutOfMemory,
             error.InputTooLarge,
             error.OutputTooLarge,
@@ -755,7 +781,7 @@ const Sanitizer = struct {
             error.EntityExpansionLimit,
             => return err,
             else => {
-                s.removed(.picture, .attribute, "href", node);
+                s.removed(.picture, .attribute, "href", node, attr);
                 return null;
             },
         };
@@ -791,19 +817,21 @@ const Sanitizer = struct {
             if (node.kind != .element or !s.plans[i].kept) continue;
             if (!std.mem.eql(u8, node.name.local, "use")) continue;
             const use: ztree.NodeId = @intCast(i);
-            for (s.hrefs(use)) |h| {
-                const raw_value = h.value orelse continue;
+            for (s.hrefs(use)) |maybe| {
+                const h = maybe orelse continue;
+                const raw_value = h.value;
                 if (s.plans[i].href != null) break;
                 const id = localId(raw_value) orelse {
-                    s.removed(urlKind(raw_value, .load), .attribute, "href", use);
+                    s.removed(urlKind(raw_value, .load), .attribute, "href", use, h.attr);
                     continue;
                 };
                 const target = try s.lookup(&ids, id) orelse {
-                    s.removed(.reference, .attribute, "href", use);
+                    s.removed(.reference, .attribute, "href", use, h.attr);
                     continue;
                 };
                 s.plans[i].href = std.mem.trim(u8, raw_value, &url_padding);
                 s.plans[i].href_is_xlink = h.xlink;
+                s.plans[i].href_attr = h.attr;
                 s.plans[i].target = target;
             }
         }
@@ -874,7 +902,7 @@ const Sanitizer = struct {
                 .open => {
                     // Only a `<use>` can get here: a child is never open
                     // before its parent.
-                    s.removed(.reference, .attribute, "href", top.node);
+                    s.removed(.reference, .attribute, "href", top.node, plan.href_attr);
                     plan.target = null;
                     plan.href = null;
                 },
@@ -934,8 +962,14 @@ const Sanitizer = struct {
         if (std.mem.eql(u8, local, "use") or std.mem.eql(u8, local, "image")) {
             const plan = s.plans[node];
             const href = plan.href orelse {
-                if (s.hrefs(node)[0].value == null and s.hrefs(node)[1].value == null) {
-                    s.removed(.reference, .element, local, s.tree.node(node).parent);
+                if (s.hrefs(node)[0] == null and s.hrefs(node)[1] == null) {
+                    s.removed(.reference, .element, local, s.tree.node(node).parent, node);
+                }
+                // The rest of its attributes go with it, and a script among
+                // them is something the caller asked to be told about.
+                for (s.tree.node(node).attributes.items) |a| {
+                    const name = s.tree.node(a).name.local;
+                    if (isHandler(name)) s.removed(.script, .attribute, name, node, a);
                 }
                 try s.raw("<g");
                 if (s.tree.attributeValue(node, "", "id")) |id| try s.attribute("id", id);
@@ -985,11 +1019,11 @@ const Sanitizer = struct {
                     if (holds_text or std.mem.trim(u8, n.value, " \t\r\n").len == 0) {
                         try s.escaped(n.value, .text);
                     } else {
-                        s.removed(.metadata, .text, "", node);
+                        s.removed(.metadata, .text, "", node, child);
                     }
                 },
-                .comment => s.removed(.metadata, .comment, "", node),
-                .pi => s.removed(.metadata, .instruction, n.name.local, node),
+                .comment => s.removed(.metadata, .comment, "", node, child),
+                .pi => s.removed(.metadata, .instruction, n.name.local, node, child),
                 .document, .attribute, .namespace => {},
             }
         }
@@ -1008,19 +1042,19 @@ const Sanitizer = struct {
 
         const xlink = std.mem.eql(u8, name.uri, xlink_ns);
         if (std.mem.eql(u8, name.local, "href") and (xlink or name.uri.len == 0)) {
-            return s.writeReference(node, element, value, xlink);
+            return s.writeReference(node, element, attr, xlink);
         }
         if (std.mem.eql(u8, name.uri, ztree.xml_ns)) {
             if (std.mem.eql(u8, name.local, "space")) return s.attribute("xml:space", value);
             if (std.mem.eql(u8, name.local, "lang")) return s.attribute("xml:lang", value);
             // `xml:base` moves what every reference is relative to.
-            return s.removed(.load, .attribute, name.local, node);
+            return s.removed(.load, .attribute, name.local, node, attr);
         }
-        if (isHandler(name.local)) return s.removed(.script, .attribute, name.local, node);
-        if (name.uri.len != 0) return s.removed(.metadata, .attribute, name.local, node);
+        if (isHandler(name.local)) return s.removed(.script, .attribute, name.local, node, attr);
+        if (name.uri.len != 0) return s.removed(.metadata, .attribute, name.local, node, attr);
 
         if (std.mem.eql(u8, name.local, "style")) {
-            const block = try s.declarations(node, value);
+            const block = try s.declarations(node, attr, value);
             if (block.len > 0) try s.attribute("style", block);
             return;
         }
@@ -1029,7 +1063,7 @@ const Sanitizer = struct {
             // is CSS at all; `stylesheet` has the last word on that.
             if (std.mem.eql(u8, name.local, "media")) {
                 const query = try s.cssText(value, .query) orelse
-                    return s.removed(.style, .attribute, "media", node);
+                    return s.removed(.style, .attribute, "media", node, attr);
                 return s.attribute("media", query);
             }
             if (std.mem.eql(u8, name.local, "type")) return s.attribute("type", value);
@@ -1037,14 +1071,15 @@ const Sanitizer = struct {
         if (plain_attributes.has(name.local) or isAria(name.local)) return s.attribute(name.local, value);
         if (properties.has(name.local) or css_attributes.has(name.local)) {
             const text = try s.cssText(value, .value) orelse
-                return s.removed(valueKind(value), .attribute, name.local, node);
+                return s.removed(valueKind(value), .attribute, name.local, node, attr);
             return s.attribute(name.local, text);
         }
         const kind: Kind = if (std.mem.startsWith(u8, name.local, "data-")) .metadata else .unknown;
-        s.removed(kind, .attribute, name.local, node);
+        s.removed(kind, .attribute, name.local, node, attr);
     }
 
-    fn writeReference(s: *Sanitizer, node: ztree.NodeId, element: []const u8, value: []const u8, xlink: bool) Error!void {
+    fn writeReference(s: *Sanitizer, node: ztree.NodeId, element: []const u8, attr: ztree.NodeId, xlink: bool) Error!void {
+        const value = s.tree.node(attr).value;
         // Settled already, and written ahead of the other attributes.
         if (std.mem.eql(u8, element, "use") or std.mem.eql(u8, element, "image")) return;
 
@@ -1054,13 +1089,13 @@ const Sanitizer = struct {
             if (s.options.links == .keep_web) {
                 if (webUrl(value)) |url| return s.writeHref(url, xlink);
             }
-            return s.removed(urlKind(value, .link), .attribute, "href", node);
+            return s.removed(urlKind(value, .link), .attribute, "href", node, attr);
         }
         if (std.mem.eql(u8, element, "feImage")) {
-            const url = try s.picture(node, value) orelse return;
+            const url = try s.picture(node, attr) orelse return;
             return s.writeHref(url, xlink);
         }
-        s.removed(urlKind(value, .load), .attribute, "href", node);
+        s.removed(urlKind(value, .load), .attribute, "href", node, attr);
     }
 
     // -- CSS -----------------------------------------------------------------
@@ -1160,8 +1195,9 @@ const Sanitizer = struct {
         return .style;
     }
 
-    /// The declarations of a block that are allowed.
-    fn declarations(s: *Sanitizer, node: ztree.NodeId, block: []const u8) Error![]const u8 {
+    /// The declarations of a block that are allowed. `source` is the `style`
+    /// attribute or the `<style>` the block is in.
+    fn declarations(s: *Sanitizer, node: ztree.NodeId, source: ztree.NodeId, block: []const u8) Error![]const u8 {
         var out: std.ArrayList(u8) = .empty;
         var it = css.declaration.iterate(block);
         while (it.next()) |d| {
@@ -1171,11 +1207,11 @@ const Sanitizer = struct {
                 break :blk properties.has(lower) or css_attributes.has(d.name) or isCustomProperty(lower);
             };
             if (!known) {
-                s.removed(propertyKind(d.name), .property, d.name, node);
+                s.removed(propertyKind(d.name), .property, d.name, node, source);
                 continue;
             }
             const value = try s.cssText(d.value, .value) orelse {
-                s.removed(valueKind(d.value), .property, d.name, node);
+                s.removed(valueKind(d.value), .property, d.name, node, source);
                 continue;
             };
             if (value.len == 0) continue;
@@ -1207,7 +1243,7 @@ const Sanitizer = struct {
         if (s.tree.attributeValue(node, "", "type")) |t| {
             const kind = std.mem.trim(u8, t, " \t\r\n");
             if (kind.len != 0 and !std.ascii.eqlIgnoreCase(kind, "text/css")) {
-                s.removed(.style, .text, "", node);
+                s.removed(.style, .text, "", node, node);
                 return "";
             }
         }
@@ -1331,7 +1367,7 @@ const Sanitizer = struct {
             .animation
         else
             .style;
-        s.removed(kind, .rule, name, node);
+        s.removed(kind, .rule, name, node, node);
     }
 
     /// An `@namespace`, written afresh. Its URL is a name and is never
@@ -1379,9 +1415,9 @@ const Sanitizer = struct {
         const selector = std.mem.trim(u8, prelude, " \t\r\n\x0c");
         const text = if (block != null) try s.cssText(selector, .selector) else null;
         if (text == null or !try s.isSelector(text.?, namespaces)) {
-            return s.removed(.style, .rule, selector, node);
+            return s.removed(.style, .rule, selector, node, node);
         }
-        const body = try s.declarations(node, block.?);
+        const body = try s.declarations(node, node, block.?);
         if (body.len == 0) return;
         try out.appendSlice(s.arena, text.?);
         try out.append(s.arena, '{');
@@ -1634,6 +1670,44 @@ test "the report says what went and where from" {
     try testing.expectEqualStrings("onload", handler.name.slice());
     try testing.expectEqualStrings("rect", handler.element.slice());
     try testing.expectEqualStrings("logo", handler.id.slice());
+}
+
+test "the report says which bytes went" {
+    const gpa = testing.allocator;
+    // What each removal has to point at, in the order they are reported:
+    // elements and references are decided on before anything is written.
+    const embedded = "href='data:image/svg+xml,%3Csvg onload=%22x()%22/%3E'";
+    const cases = [_]struct { []const u8, []const []const u8 }{
+        .{ "<?xml-stylesheet href='a'?><!-- \u{e9} --><svg/>", &.{ "<?xml-stylesheet href='a'?>", "<!-- \u{e9} -->" } },
+        .{ "<svg><g onload='x()'/><script>y()</script></svg>", &.{ "<script>y()</script>", "onload='x()'" } },
+        .{ "<svg><use href='#u'/><use id='u' href='#u'/>note</svg>", &.{ "href='#u'", "note" } },
+        .{ "<svg><g style='fill:url(/a)'/><style>@import 'b';g:hover{}</style></svg>", &.{
+            "style='fill:url(/a)'",
+            "<style>@import 'b';g:hover{}</style>",
+            "<style>@import 'b';g:hover{}</style>",
+        } },
+        // The reference goes and the element with it, and the script it held
+        // is still told of.
+        .{ "<svg><image href='1' onerror='x()'/></svg>", &.{ "href='1'", "onerror='x()'" } },
+        .{ "<svg><image " ++ embedded ++ "/></svg>", &.{embedded} },
+        // Read as Latin-1, and placed in the bytes as they were given.
+        .{ "<?xml version='1.0' encoding='iso-8859-1'?><svg id='\xe9\xe9'><script/></svg>", &.{"<script/>"} },
+    };
+    for (cases) |c| {
+        const src, const wants = c;
+        var buf: [8]Removal = undefined;
+        var report: Report = .{ .buf = &buf };
+        gpa.free(try sanitize(gpa, src, .{ .report = &report }));
+        try testing.expectEqual(wants.len, report.items().len);
+        for (wants, report.items()) |want, got| {
+            try testing.expectEqualStrings(want, src[got.span.?.start..got.span.?.end]);
+        }
+    }
+
+    var buf: [1]Removal = undefined;
+    var report: Report = .{ .buf = &buf };
+    gpa.free(try sanitize(gpa, "<!DOCTYPE svg [<!ATTLIST g onload CDATA 'x()'>]><svg><g/></svg>", .{ .report = &report }));
+    try testing.expectEqual(null, report.items()[0].span);
 }
 
 test "a long name is cut between characters" {

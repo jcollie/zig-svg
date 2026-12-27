@@ -127,6 +127,16 @@
             # New Roman otherwise, finds nothing, and draws no text at all.
             SVG_TEST_FONT_FAMILY = "DejaVu Sans";
           };
+
+          # For `tools/check_browser.py` and nothing else. Chromium is a large
+          # thing to download, so it is not in the shell everything else uses.
+          browser = pkgs.mkShell {
+            name = "zig-svg-browser";
+            nativeBuildInputs = [
+              pkgs.chromium
+              pkgs.python3
+            ];
+          };
         }
       );
     };

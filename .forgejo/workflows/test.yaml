@@ -11,6 +11,9 @@
 
 name: test
 
+# Without this Forgejo sends no mail when a job fails.
+enable-email-notifications: true
+
 on:
   push:
   workflow_dispatch:
@@ -52,6 +55,11 @@ jobs:
           nix develop .#default -c zig build oracle
           nix develop .#default -c python3 tools/check_oracle.py tests/oracle zig-out/oracle
 
+      - name: Check the sanitizer against its corpus
+        # Every published attack against what it has to become, and every
+        # picture of the oracle's corpus against itself sanitized.
+        run: nix develop .#default -c zig build check-sanitizer
+
       - name: Compile the tools that are not run here
         # The fuzz driver and the documentation server are part of this project
         # and share its modules; without this they could stop compiling and
@@ -74,6 +82,18 @@ jobs:
         # ordinary fuzzing -- allocation never fails, so the path is never
         # taken.
         run: nix develop .#default -c zig build fuzz-run -- --alloc-fail --seconds 30
+
+  browser:
+    # The claim the sanitizer's own tests cannot make: that a real browser
+    # opening what it wrote runs nothing and fetches nothing. A job of its own
+    # because Chromium is a large download that nothing else here needs.
+    runs-on: nixos-do-s
+    steps:
+      - name: Check out
+        uses: https://code.forgejo.org/actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Open the sanitized attacks in Chromium
+        run: nix develop .#browser -c python3 tools/check_browser.py
 
   nix:
     runs-on: nixos-do-s

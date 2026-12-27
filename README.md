@@ -30,6 +30,14 @@ try svg.draw(gpa, &surface, source, .{ .x = 0, .y = 0, .width = 72, .height = 56
 });
 ```
 
+It can also take an SVG somebody uploaded and give back one that is safe to
+serve, without drawing it; see [Sanitizing](#sanitizing):
+
+```zig
+const clean = try svg.sanitize(gpa, upload, .{});
+defer gpa.free(clean);
+```
+
 A zero or negative width, height or radius draws nothing and is not an error —
 `<rect/>` and `<circle r="-2"/>` are both simply empty, which is what resvg
 does. A `stroke-width` of zero or less disables the stroke the same way.
@@ -518,6 +526,10 @@ than render unconfined; everything else the continuous integration does runs
 on Forgejo, from `.forgejo/workflows/test.yaml`. Any of the four is the whole
 project.
 
+Issues and pull requests go to Tangled, at
+<https://tangled.org/jcollie.dev/zig-svg>. [CONTRIBUTING.md](CONTRIBUTING.md)
+says what a change needs.
+
 ## What it draws
 
 One `<svg>` carrying a `viewBox`, and any number of shapes inside it — `<path>`
@@ -880,6 +892,109 @@ What it costs is that reading allocates and the `Document` owns what it read:
 freed the moment `read` returns, because every string in the tree is a copy —
 which is a simpler lifetime than the borrowed slices it replaced.
 
+## Sanitizing
+
+An SVG is a document rather than a picture, and a browser opening one at its
+own address gives it what it would give a page: its scripts run, with the
+authority of the site it came from. `sanitize` is for a site that wants to show
+the SVGs its users upload without turning them into bitmaps first.
+
+```zig
+var removed: [64]svg.sanitizer.Removal = undefined;
+var report: svg.sanitizer.Report = .{ .buf = &removed };
+
+const clean = try svg.sanitize(gpa, upload, .{ .report = &report });
+defer gpa.free(clean);
+
+if (report.count(.script) > 0) {
+    // Whoever uploaded this was up to something.
+}
+for (report.items()) |*r| {
+    std.log.info("{t} {t} {s}", .{ r.kind, r.what, r.name.slice() });
+}
+```
+
+What comes back is a new document, written from the tree out of an allowlist.
+Nothing is copied over because it looked harmless.
+
+| | |
+| --- | --- |
+| shapes, text, gradients, patterns, clips, masks, markers, filters | kept |
+| `<title>`, `<desc>`, `role`, `aria-*` | kept |
+| references to an `id` in the same document | kept |
+| `<style>` and `style` | kept, less any rule, property or function not on a list; of the at-rules, only `@media` and `@namespace` |
+| PNG, JPEG, GIF and WebP in a `data:` URL | kept, labeled as what their bytes say they are |
+| SVG in a `data:` URL | sanitized in turn, four deep |
+| scripts, event handlers, `<foreignObject>`, HTML | removed |
+| animation | removed, so an animated picture becomes a still one |
+| anything fetched: pictures, fonts, stylesheets, `<use>` of another file | removed |
+| where an `<a>` goes | removed, or kept for `http:` and `https:` with `.links = .keep_web` |
+| comments, `<metadata>`, `data-*`, an editor's own elements and attributes | removed, **which loses a license written in `<metadata>`** |
+| document types and processing instructions | removed, with the document's own entities expanded first |
+
+The renderer refuses what it cannot draw, and this does the opposite: it
+removes what it does not allow and carries on, because a file straight out of
+Inkscape is full of things nobody needs and nobody means any harm by. It
+refuses only a document there is no trustworthy version of — one that is not
+well-formed, is not an SVG, or is past a limit.
+[The decision](docs/adr/0001-sanitizing-removes-where-rendering-refuses.md) is
+written down.
+
+`Options.limits` bounds the bytes in and out, the elements, and what the
+document's entities may expand to. It also bounds what `<use>` can multiply: ten
+groups that each use the one before ten times are a few hundred bytes and ten
+billion shapes, and the browser asked to draw them is the visitor's.
+
+### What it does not do
+
+- **It does not make a document safe to paste into an HTML page.** Serve it as
+  a file and name it from an `<img>`. Inline, its `<style>` would apply to the
+  whole page and its ids would be the page's.
+- It recognizes a bitmap by its signature and does not decode it, so a PNG
+  built to attack a PNG decoder goes through as it is.
+- A picture can still be slow to draw. A filter over an enormous region is not
+  bounded, and nor is a pattern of enormously many tiles.
+- It cannot see the response it is sent in. Firefox has been made to run a
+  stylesheet named in a `Link` header, which no change to the document would
+  prevent.
+
+So send these headers as well. They cost nothing, and they stand if this does
+not:
+
+```
+Content-Type: image/svg+xml
+Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; img-src data:; sandbox
+X-Content-Type-Options: nosniff
+```
+
+### From the command line
+
+```console
+$ zig build svgsanitize -- upload.svg clean.svg
+removed script element "script" in <svg>
+removed script attribute "onload" in <g> at #logo
+```
+
+### How it is checked
+
+`tests/sanitize` holds a document for each published way past an SVG
+sanitizer, beside exactly what it has to become. `zig build check-sanitizer`
+compares them, and then draws all of `tests/oracle` twice, as it is and
+sanitized: the two have to match in every byte, but for the fixtures
+`tools/check_sanitizer.zig` names with a reason.
+
+`tools/check_browser.py` opens the same attacks in Chromium, each at an address
+of its own, and watches what they ask the server for. Most of them work as they
+are, and none may once sanitized:
+
+```console
+$ nix develop .#browser -c python3 tools/check_browser.py
+```
+
+And the `sanitize` fuzz target reads what comes out with a cruder reader that
+shares no code with the sanitizer, and checks that sanitizing it again changes
+nothing.
+
 ## Sandboxing
 
 `svg.sandbox.render` runs the renderer in a forked process that seccomp has
@@ -1108,8 +1223,9 @@ resvg's gap.
 
 ## Fuzzing
 
-`tests/fuzz.zig` holds five targets — the path grammar, the same path
-rasterized, the document reader, the whole renderer, and the arc conversion —
+`tests/fuzz.zig` holds six targets — the path grammar, the same path
+rasterized, the document reader, the whole renderer, the
+[sanitizer](#how-it-is-checked), and the arc conversion —
 and the properties they hold to: it comes back, every coordinate is finite,
 every subpath is closed, and a document the reader accepted can be drawn.
 
@@ -1229,6 +1345,7 @@ programming language rather than a picture format.
 $ nix develop
 $ zig build test          # unit tests and the fuzz corpus
 $ zig build oracle        # render tests/oracle, then check_oracle.py
+$ zig build check-sanitizer  # the attacks, and every picture sanitized
 $ zig build check         # compile everything, run nothing
 $ zig build docs-serve    # read the API documentation
 ```
@@ -1242,7 +1359,8 @@ which no project holding a fuzz test can build a test executable at all;
 | | |
 | --- | --- |
 | [z2d](https://git.jcollie.dev/jeff/z2d) | the rasterizer, and the surfaces this draws onto |
-| [ztree](https://git.jcollie.dev/jeff/ztree) | the XML document tree, built on [zxml](https://git.jcollie.dev/jeff/zxml) |
+| [ztree](https://git.jcollie.dev/jeff/ztree) | the XML document tree, built on zxml |
+| [zxml](https://git.jcollie.dev/jeff/zxml) | reading a document once without keeping it, which the sanitizer does first |
 | [zig-css](https://git.jcollie.dev/jeff/zig-css) | §6's `style` attribute, `<style>` selectors, and the cascade |
 | [z2dimg](https://git.jcollie.dev/jeff/z2dimg) | decoding the pictures an `<image>` names, onto the same z2d |
 | [zig-uri](https://git.jcollie.dev/jeff/zig-uri) | reading a `data:` URL |
@@ -1355,6 +1473,12 @@ Kept in the Zotero collection **zig-svg**.
 - Herold, S. *glycin*. GNOME. <https://gitlab.gnome.org/GNOME/glycin> — the
   design `src/sandbox.zig` follows: a confined process per picture, with the
   pixels returned through shared memory.
+- Heyes, G. (2026, October). *Scalable Vector Grief*. PortSwigger Research.
+  <https://portswigger.net/research/scalable-vector-grief> — ways past eight SVG
+  sanitizers, which `tests/sanitize` holds `src/sanitizer.zig` to.
+- Cloudflare. *svg-hush*. <https://github.com/cloudflare/svg-hush> — another
+  sanitizer built on an allowlist, and the advice to send a
+  `Content-Security-Policy` as well.
 - *Seccomp BPF (SEcure COMPuting with filters)*. The Linux Kernel
   documentation.
   <https://www.kernel.org/doc/html/latest/userspace-api/seccomp_filter.html>

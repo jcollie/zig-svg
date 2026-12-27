@@ -61,6 +61,13 @@
 //! capabilities the sandbox takes away. See that module for what it does and
 //! does not protect against.
 //!
+//! ## Sanitizing
+//!
+//! `sanitize` turns an SVG somebody uploaded into one that can be served: no
+//! scripts, nothing fetched, nothing but the still picture. It produces a
+//! document rather than pixels, and removes what it does not allow where the
+//! renderer refuses it. See `sanitizer`.
+//!
 //! ## Limits
 //!
 //! Every number in a document is a number somebody else chose, and two of them
@@ -120,10 +127,16 @@ pub const glyph = @import("glyph.zig");
 /// `var()`, substituted from custom properties the caller supplies.
 pub const variables = @import("variables.zig");
 
+/// Making an SVG somebody else wrote safe to serve.
+pub const sanitizer = @import("sanitizer.zig");
+
 /// Render a document into a surface of its own.
 pub const render = raster.render;
 /// Render a document into a surface the caller already has.
 pub const draw = raster.draw;
+
+/// Write a document afresh with only what is static and self-contained in it.
+pub const sanitize = sanitizer.sanitize;
 
 /// A `viewBox` and the shapes it encloses.
 pub const Document = document.Document;
@@ -178,4 +191,5 @@ test {
     _ = sandbox;
     _ = glyph;
     _ = variables;
+    _ = sanitizer;
 }

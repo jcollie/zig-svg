@@ -45,6 +45,7 @@ const Smith = std.testing.Smith;
 
 const z2d = @import("z2d");
 const svg = @import("svg");
+const ztree = @import("ztree");
 
 /// The allocator the targets run against.
 ///
@@ -188,8 +189,134 @@ pub const all = [_]Target{
         .content_max = 4096,
         .interesting = xml_interesting,
     },
+    .{
+        .name = "sanitize",
+        .run = sanitizeTarget,
+        .corpus = &(document_corpus ++ attack_corpus),
+        .content_max = 4096,
+        .interesting = xml_interesting ++ attack_interesting,
+    },
     .{ .name = "arc", .run = arcTarget, .corpus = &.{}, .content_max = 64 },
 };
+
+/// Ways past a sanitizer to start mutating from.
+const attack_corpus = [_][]const u8{
+    @embedFile("sanitize/script-entity.svg"),
+    @embedFile("sanitize/handler-attlist.svg"),
+    @embedFile("sanitize/xhtml-srcdoc.svg"),
+    @embedFile("sanitize/animate-transform-href.svg"),
+    @embedFile("sanitize/stylesheet-xslt.svg"),
+    @embedFile("sanitize/link-javascript.svg"),
+    @embedFile("sanitize/load-use.svg"),
+    @embedFile("sanitize/load-paint.svg"),
+    @embedFile("sanitize/load-xml-base.svg"),
+    @embedFile("sanitize/css-import-escaped.svg"),
+    @embedFile("sanitize/css-url-escaped.svg"),
+    @embedFile("sanitize/css-image-set.svg"),
+    @embedFile("sanitize/css-unclosed.svg"),
+    @embedFile("sanitize/css-comment-split.svg"),
+    @embedFile("sanitize/css-in-media.svg"),
+    @embedFile("sanitize/css-nesting.svg"),
+    @embedFile("sanitize/data-svg-nested.svg"),
+    @embedFile("sanitize/data-html.svg"),
+    "<svg><g id='a'><use href='#b'/></g><g id='b'><use xlink:href='#%61' xmlns:xlink='http://www.w3.org/1999/xlink'/><use href='#a'><title id='b'>t</title></use></g><use href='#a' id='c'/></svg>",
+};
+
+const attack_interesting = "<script>onloadjavascript:href=xlink:href=<!DOCTYPE<!ENTITY<!ATTLISTCDATA&;<?xml-stylesheet?>]]><![CDATA[" ++
+    "url(\"#\")image-set(@import@font-face@keyframes@namespace@media{}\\75\\/**/!important--var(<use#%61<animatexml:base";
+
+/// What the sanitizer writes, looked over by something that shares none of
+/// its code.
+///
+/// The sanitizer's own tests say that what it knows to look for is gone. This
+/// says it about the output, by a cruder reading: rather than a list of what
+/// is allowed, the few things that must not be there however they got there.
+fn sanitizeTarget(input: []const u8) anyerror!void {
+    var smith: Smith = .{ .in = input };
+    var buf: [4096]u8 = undefined;
+    const src = buf[0..smith.slice(&buf)];
+    if (src.len == 0) return;
+
+    const limited: svg.sanitizer.Limits = .{ .max_output_bytes = 1 << 18, .max_expanded = 1 << 12, .max_entity_bytes = 1 << 14 };
+    const clean = svg.sanitize(backing, src, .{ .limits = limited }) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return,
+    };
+    defer backing.free(clean);
+    try expectInert(clean, 0);
+
+    const again = try svg.sanitize(backing, clean, .{ .limits = limited });
+    defer backing.free(again);
+    if (!std.mem.eql(u8, clean, again)) return error.SanitizingTwiceChangedSomething;
+}
+
+fn expectInert(clean: []const u8, depth: usize) anyerror!void {
+    for ([_][]const u8{ "<!", "<?", "]]>" }) |markup| {
+        if (std.mem.find(u8, clean, markup) != null) return error.MarkupThatIsNotAnElement;
+    }
+    const tree = try ztree.parse(backing, clean, .{});
+    defer tree.destroy();
+    for (tree.nodes.items) |node| switch (node.kind) {
+        .element => {
+            if (!std.mem.eql(u8, node.name.uri, "http://www.w3.org/2000/svg")) return error.ForeignElement;
+            for ([_][]const u8{ "script", "foreignobject", "animate", "set", "handler", "iframe", "metadata" }) |bad| {
+                if (std.ascii.startsWithIgnoreCase(node.name.local, bad)) return error.ElementThatIsNotStill;
+            }
+        },
+        .text => if (std.mem.eql(u8, tree.node(node.parent.?).name.local, "style")) {
+            try expectInertCss(node.value);
+        },
+        .attribute => {
+            const name = node.name.local;
+            if (std.ascii.startsWithIgnoreCase(name, "on")) return error.Handler;
+            if (std.mem.eql(u8, name, "base")) return error.Base;
+            if (std.mem.eql(u8, name, "href")) {
+                if (node.value.len > 1 and node.value[0] == '#') continue;
+                const svg_picture = "data:image/svg+xml;base64,";
+                if (std.mem.startsWith(u8, node.value, svg_picture)) {
+                    if (depth > 8) return error.PicturesWithoutEnd;
+                    const text = node.value[svg_picture.len..];
+                    const decoder = std.base64.standard.Decoder;
+                    const inner = try backing.alloc(u8, try decoder.calcSizeForSlice(text));
+                    defer backing.free(inner);
+                    try decoder.decode(inner, text);
+                    try expectInert(inner, depth + 1);
+                    continue;
+                }
+                const bitmap = for ([_][]const u8{ "png", "jpeg", "gif", "webp" }) |kind| {
+                    var start: [32]u8 = undefined;
+                    if (std.mem.startsWith(u8, node.value, try std.fmt.bufPrint(&start, "data:image/{s};base64,", .{kind}))) break true;
+                } else false;
+                if (!bitmap) return error.ReferenceOutOfTheDocument;
+                continue;
+            }
+            // Names and descriptions say what they like.
+            const spoken = std.mem.startsWith(u8, name, "aria-") or
+                for ([_][]const u8{ "id", "class", "role", "lang", "in", "in2", "result" }) |n| {
+                    if (std.mem.eql(u8, name, n)) break true;
+                } else false;
+            // Read as numbers and keywords by whatever reads them.
+            const css_like = for ([_][]const u8{ "style", "fill", "stroke", "filter", "mask", "clip-path", "marker-end", "marker-mid", "marker-start", "color" }) |n| {
+                if (std.mem.eql(u8, name, n)) break true;
+            } else false;
+            if (!spoken and css_like) try expectInertCss(node.value);
+        },
+        else => {},
+    };
+}
+
+/// No loads, by looking for the letters rather than by reading the CSS.
+fn expectInertCss(text: []const u8) !void {
+    for ([_][]const u8{ "@import", "@font-face", "@keyframes", "image-set(", "expression(", "src(", "image(", "element(", "cross-fade" }) |bad| {
+        if (std.ascii.findIgnoreCase(text, bad) != null) return error.CssThatLoads;
+    }
+    var at: usize = 0;
+    while (std.ascii.findIgnoreCasePos(text, at, "url(")) |i| {
+        at = i + "url(".len;
+        const argument = std.mem.trimStart(u8, text[at..], " \t\r\n\x0c\"'");
+        if (argument.len == 0 or argument[0] != '#') return error.CssThatLoads;
+    }
+}
 
 /// Build a path out of whatever the input says, and throw it away.
 ///

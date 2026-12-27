@@ -25,7 +25,8 @@ pub fn build(b: *std.Build) void {
     const test_step = b.step("test", "Run the tests");
     const check_step = b.step("check", "Compile everything without running it");
 
-    const mod_tests = b.addTest(.{ .root_module = mod });
+    const test_filters = b.option([]const []const u8, "test-filter", "Run only the tests whose names hold this") orelse &.{};
+    const mod_tests = b.addTest(.{ .root_module = mod, .filters = test_filters });
     test_step.dependOn(&b.addRunArtifact(mod_tests).step);
     check_step.dependOn(&mod_tests.step);
 
@@ -39,9 +40,10 @@ pub fn build(b: *std.Build) void {
         .imports = &.{
             .{ .name = "svg", .module = mod },
             .{ .name = "z2d", .module = z2d },
+            .{ .name = "ztree", .module = lib.ztree },
         },
     });
-    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = fuzz_mod })).step);
+    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = fuzz_mod, .filters = test_filters })).step);
 
     // The loop that drives those targets with made-up input; `tools/fuzz.zig`
     // says why it is a loop of our own. Optimized, because
@@ -57,6 +59,7 @@ pub fn build(b: *std.Build) void {
         .imports = &.{
             .{ .name = "svg", .module = host.svg },
             .{ .name = "z2d", .module = host.z2d },
+            .{ .name = "ztree", .module = host.ztree },
         },
     });
     const fuzz_run = b.addExecutable(.{
@@ -99,6 +102,45 @@ pub fn build(b: *std.Build) void {
     run_svgdump.stdio = .inherit;
     run_svgdump.addPassthruArgs();
     b.step("svgdump", "Render one document to a PNG").dependOn(&run_svgdump.step);
+
+    // Sanitizes one document, and says what it took out.
+    const svgsanitize = b.addExecutable(.{
+        .name = "svgsanitize",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("tools/svgsanitize.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{.{ .name = "svg", .module = mod }},
+        }),
+    });
+    b.installArtifact(svgsanitize);
+    const run_svgsanitize = b.addRunArtifact(svgsanitize);
+    run_svgsanitize.stdio = .inherit;
+    run_svgsanitize.addPassthruArgs();
+    b.step("svgsanitize", "Sanitize one document").dependOn(&run_svgsanitize.step);
+    check_step.dependOn(&svgsanitize.step);
+
+    // Every published attack against what it has to become, and every picture
+    // of the oracle's corpus against itself sanitized.
+    const check_sanitizer = b.addExecutable(.{
+        .name = "check-sanitizer",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("tools/check_sanitizer.zig"),
+            .target = b.graph.host,
+            .optimize = optimize,
+            .imports = &.{.{ .name = "svg", .module = host.svg }},
+        }),
+    });
+    const run_check_sanitizer = b.addRunArtifact(check_sanitizer);
+    run_check_sanitizer.stdio = .inherit;
+    run_check_sanitizer.addDirectoryArg(b.path("tests/sanitize"));
+    run_check_sanitizer.addDirectoryArg(b.path("tests/oracle"));
+    run_check_sanitizer.addPassthruArgs();
+    // It reads the font out of the environment, as the oracle does.
+    run_check_sanitizer.has_side_effects = true;
+    b.step("check-sanitizer", "Hold the sanitizer to its corpus")
+        .dependOn(&run_check_sanitizer.step);
+    check_step.dependOn(&check_sanitizer.step);
 
     // Renders every document in `tests/oracle` for `tools/check_oracle.py` to
     // hold against resvg. This is the one claim about the renderer that a Zig
@@ -186,16 +228,18 @@ pub fn build(b: *std.Build) void {
     // The server has tests of its own, and nothing else builds it, so without
     // these two lines it could stop compiling and no test would notice.
     test_step.dependOn(&b.addRunArtifact(
-        b.addTest(.{ .root_module = docs_server.root_module }),
+        b.addTest(.{ .root_module = docs_server.root_module, .filters = test_filters }),
     ).step);
     check_step.dependOn(&docs_server.step);
     check_step.dependOn(&svgdump.step);
 }
 
-/// The `svg` module and the z2d it draws with, for one target.
+/// The `svg` module, the z2d it draws with and the ztree it reads with, for
+/// one target.
 const Library = struct {
     svg: *std.Build.Module,
     z2d: *std.Build.Module,
+    ztree: *std.Build.Module,
 };
 
 /// Builds the library's module for `target`: `exported` is the one a
@@ -212,6 +256,9 @@ fn libraryModules(
     // resolve a `#id` reference, which a pull parser cannot give it. See
     // src/document.zig.
     const ztree = b.dependency("ztree", .{ .target = target, .optimize = optimize }).module("ztree");
+    // And zxml after all, for the sanitizer, which reads a document once
+    // without keeping it to find out what keeping it would cost.
+    const zxml = b.dependency("zxml", .{ .target = target, .optimize = optimize }).module("zxml");
     // SVG 1.1 §6 is CSS, and deciding which of several declarations of one
     // property applies to an element has nothing to do with drawing. It was
     // `src/css.zig` and `src/style.zig` here until it was lifted out.
@@ -235,6 +282,7 @@ fn libraryModules(
         .imports = &.{
             .{ .name = "z2d", .module = z2d },
             .{ .name = "ztree", .module = ztree },
+            .{ .name = "zxml", .module = zxml },
             .{ .name = "css", .module = css },
             .{ .name = "z2dimg", .module = z2dimg },
             .{ .name = "uri", .module = uri },
@@ -246,5 +294,6 @@ fn libraryModules(
             .private => b.createModule(options),
         },
         .z2d = z2d,
+        .ztree = ztree,
     };
 }

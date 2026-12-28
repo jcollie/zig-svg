@@ -31,6 +31,17 @@ jobs:
         # that what runs here cannot change under a moved tag.
         uses: https://code.forgejo.org/actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      # The tag is `vX.Y.Z` and the version in `build.zig.zon` is `X.Y.Z`. A
+      # tag made before the version was set fails here, on the tag's own run.
+      - name: Check that a release tag matches the manifest
+        if: ${{ startsWith(forge.ref, 'refs/tags/v') }}
+        env:
+          REF: ${{ forge.ref }}
+        run: |
+          version=$(sed -n 's/^ *\.version = "\(.*\)",$/\1/p' build.zig.zon)
+          echo "tag ${REF#refs/tags/}, manifest $version"
+          test "${REF#refs/tags/}" = "v$version"
+
       - name: Check formatting
         # zig-pkg is where fetched dependencies land when the Zig cache is
         # inside the tree, and none of it is ours to format.

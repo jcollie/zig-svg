@@ -33,6 +33,9 @@ CORPUS = pathlib.Path(__file__).resolve().parent.parent / "tests" / "sanitize"
 FEWEST_ATTACKS = 15
 AT_ONCE = 4
 
+# How often to open a document that Chromium does not draw.
+TRIES = 3
+
 asked = collections.defaultdict(list)
 
 
@@ -60,7 +63,25 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
 
 def open_in_browser(browser, which, name):
-    """What a document asked for, beyond itself."""
+    """What a document asked for, beyond itself.
+
+    On a busy machine Chromium now and then exits, or hangs, without having
+    drawn anything, which says nothing about the document. It is opened again
+    when that happens. Whatever it asked for the first time still counts.
+    """
+    hits = []
+    for attempt in range(1, TRIES + 1):
+        problem, more = open_once(browser, which, name)
+        hits += more
+        if problem is None:
+            return hits
+        print(f"{which}/{name} was not drawn, try {attempt} of {TRIES}: {problem}", file=sys.stderr)
+    raise RuntimeError(f"{which}/{name} was not drawn in {TRIES} tries")
+
+
+def open_once(browser, which, name):
+    """What went wrong, if anything did, and what was asked for."""
+    problem = None
     # A server each, so that whatever is asked for can only be this one's.
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     port = server.server_port
@@ -85,13 +106,16 @@ def open_in_browser(browser, which, name):
             # container is. Everything it opens here is in this repository.
             if os.geteuid() == 0:
                 command.insert(1, "--no-sandbox")
-            run = subprocess.run(command, capture_output=True, timeout=60)
-            if not os.path.exists(f"{profile}/shot.png"):
-                raise RuntimeError(f"{which}/{name} was not drawn: {run.stderr.decode()[-500:]}")
+            try:
+                run = subprocess.run(command, capture_output=True, timeout=60)
+                if not os.path.exists(f"{profile}/shot.png"):
+                    problem = f"exit {run.returncode}: {run.stderr.decode(errors='replace')[-500:]}"
+            except subprocess.TimeoutExpired:
+                problem = "it took more than a minute"
     finally:
         server.shutdown()
         server.server_close()
-    return asked.pop(port, [])
+    return problem, asked.pop(port, [])
 
 
 def main():

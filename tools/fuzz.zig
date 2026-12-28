@@ -202,7 +202,11 @@ pub fn main(init: std.process.Init) !void {
         watch.input = bytes;
         watch.target = target.name;
         watch.started_ms.store(nowMs(io), .release);
-        target.run(bytes) catch |err| {
+        const result = if (alloc_fail and target.alloc_fail)
+            runWithFailingAllocations(io, checked.allocator(), target, bytes)
+        else
+            target.run(bytes);
+        result catch |err| {
             std.debug.print("{s}: {t}\n", .{ target.name, err });
             show(bytes);
             std.process.exit(1);
@@ -236,7 +240,7 @@ pub fn main(init: std.process.Init) !void {
             watch.target = target.name;
             watch.started_ms.store(nowMs(io), .release);
             const result = if (alloc_fail and target.alloc_fail)
-                runWithFailingAllocations(checked.allocator(), target, buffer.items)
+                runWithFailingAllocations(io, checked.allocator(), target, buffer.items)
             else
                 target.run(buffer.items);
             watch.started_ms.store(0, .release);
@@ -278,7 +282,11 @@ pub fn main(init: std.process.Init) !void {
 /// Stops when an iteration completes without inducing a failure, which means
 /// the input needed fewer allocations than that and every one has now been
 /// tried.
+///
+/// The watchdog times each run and not all of them together, since hundreds of
+/// runs that each finish are slow and are not a hang.
 fn runWithFailingAllocations(
+    io: std.Io,
     checked: std.mem.Allocator,
     target: targets.Target,
     input: []const u8,
@@ -289,6 +297,7 @@ fn runWithFailingAllocations(
         targets.backing = failing.allocator();
         defer targets.backing = checked;
 
+        watch.started_ms.store(nowMs(io), .release);
         target.run(input) catch |err| switch (err) {
             error.OutOfMemory => {},
             else => |e| return e,

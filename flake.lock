@@ -32,11 +32,11 @@
         "rev": "5efe627e5901a73a8b707f797d08f2835ab59ac2",
         "revCount": 559,
         "type": "git",
-        "url": "https://codeberg.org/jcollie/zon2nix.git"
+        "url": "https://git.jcollie.dev/jeff/zon2nix.git"
       },
       "original": {
         "type": "git",
-        "url": "https://codeberg.org/jcollie/zon2nix.git"
+        "url": "https://git.jcollie.dev/jeff/zon2nix.git"
       }
     }
   },

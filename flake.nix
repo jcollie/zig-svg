@@ -18,7 +18,7 @@
     # survives looking untouched. The devshell below wraps it so that cannot
     # happen.
     zon2nix = {
-      url = "git+https://codeberg.org/jcollie/zon2nix.git";
+      url = "git+https://git.jcollie.dev/jeff/zon2nix.git";
       inputs.nixpkgs.follows = "nixpkgs";
     };
   };

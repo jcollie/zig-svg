@@ -17,8 +17,8 @@
             .hash = "ztree-0.3.0-Rb9y2f1jAwC3i9TDqUTopWBAbS2UPX5TOqBGuTl56J02",
         },
         .css = .{
-            .url = "git+https://git.jcollie.dev/jeff/zig-css.git#4bf129dac4280557b5787c5a5db867d5ebb8302e",
-            .hash = "css-0.4.0-dev-d530kPonLwD0bnNHcLm9jhPzBEP-lIz_GlKPmnP-o6X9",
+            .url = "git+https://git.jcollie.dev/jeff/zig-css.git?ref=v0.4.0#90b69c6e816165f60073b96d5337abdb27b7f926",
+            .hash = "css-0.4.0-d530kPYnLwCjDvL-aGD_Draho20tGgIdGGuhWcBUYXQb",
         },
         .z2dimg = .{
             .url = "git+https://git.jcollie.dev/jeff/z2dimg.git?ref=v0.3.0#2c861ac1a9e1ae6ce0497bcb50649b721d12ac08",

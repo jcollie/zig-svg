@@ -39,11 +39,11 @@ let
 
   # Every package, by the hash Zig knows it by, as Nix fetches it.
   packages = {
-    "css-0.4.0-dev-d530kPonLwD0bnNHcLm9jhPzBEP-lIz_GlKPmnP-o6X9" = fetchZigGit {
+    "css-0.4.0-d530kPYnLwCjDvL-aGD_Draho20tGgIdGGuhWcBUYXQb" = fetchZigGit {
       name = "css";
       url = "https://git.jcollie.dev/jeff/zig-css.git";
-      rev = "4bf129dac4280557b5787c5a5db867d5ebb8302e";
-      hash = "sha256-W9SuYto1yr9Z2PuNFzuwXpEU6Dt314WJO2k62UNuFZQ=";
+      rev = "90b69c6e816165f60073b96d5337abdb27b7f926";
+      hash = "sha256-Qv+D+R2lKdRIIbV43tT6Q+7ZJcUj+l6V4jIJyFW1nzU=";
     };
     "riff-0.3.0-HAfI3hvpAAC0x2BglCLXC8KbAh-2QsqaM7iGWlOdcji3" = fetchzip {
       name = "riff";

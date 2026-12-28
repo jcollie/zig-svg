@@ -7,6 +7,8 @@
 //! $ zig build svgsanitize -- upload.svg clean.svg
 //! $ zig build svgsanitize -- upload.svg clean.svg --keep-web-links
 //! ```
+//!
+//! `--sandbox` does it in a process that can do nothing else.
 
 const std = @import("std");
 const svg = @import("svg");
@@ -22,9 +24,12 @@ pub fn main(init: std.process.Init) !void {
     var in_path: ?[]const u8 = null;
     var out_path: ?[]const u8 = null;
     var options: svg.sanitizer.Options = .{};
+    var sandboxed = false;
     while (args.next()) |arg| {
         if (std.mem.eql(u8, arg, "--keep-web-links")) {
             options.links = .keep_web;
+        } else if (std.mem.eql(u8, arg, "--sandbox")) {
+            sandboxed = true;
         } else if (std.mem.startsWith(u8, arg, "-")) {
             return usage();
         } else if (in_path == null) {
@@ -42,7 +47,11 @@ pub fn main(init: std.process.Init) !void {
     var buf: [256]svg.sanitizer.Removal = undefined;
     var report: svg.sanitizer.Report = .{ .buf = &buf };
     options.report = &report;
-    const clean = svg.sanitize(gpa, src, options) catch |err| {
+    const made = if (sandboxed)
+        svg.sandbox.sanitize(gpa, src, .{ .sanitize = options })
+    else
+        svg.sanitize(gpa, src, options);
+    const clean = made catch |err| {
         std.debug.print("svgsanitize: {s}: {t}\n", .{ input, err });
         std.process.exit(1);
     };
@@ -65,6 +74,6 @@ pub fn main(init: std.process.Init) !void {
 }
 
 fn usage() error{BadUsage} {
-    std.debug.print("usage: svgsanitize <in.svg> <out.svg> [--keep-web-links]\n", .{});
+    std.debug.print("usage: svgsanitize <in.svg> <out.svg> [--keep-web-links] [--sandbox]\n", .{});
     return error.BadUsage;
 }

@@ -17,6 +17,10 @@ _Avoid_: Safe subset, SVG profile
 To produce from an untrusted document a new, **self-contained** document holding only **static SVG**. What is not allowed is **removed**; a document that cannot be read at all is **refused**.
 _Avoid_: Clean, scrub, filter (a filter is `<filter>`)
 
+**Sandbox**:
+To run the renderer or the sanitizer where it can harm nothing, should a document take it over. It protects whoever runs it; **sanitizing** protects whoever looks at what comes out.
+_Avoid_: Isolate, jail
+
 **Remove**:
 To leave a disallowed piece out of the sanitized document and carry on with the rest.
 _Avoid_: Strip, drop, skip

@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: © 2026 Jeffrey C. Ollie <jeff@ocjtech.us>
 // SPDX-License-Identifier: MIT
 
-//! Rendering in a process that cannot do anything but render.
+//! Rendering, or sanitizing, in a process that cannot do anything else.
 //!
 //! An SVG renderer is where memory-safety bugs live. It parses
 //! attacker-controlled text, does floating-point arithmetic on numbers out of
@@ -73,6 +73,11 @@
 //! block on a full pipe, which is what lets the parent wait for the child to
 //! exit *before* reading it. By the time the parent looks at the pixels the
 //! writer of those pixels no longer exists.
+//!
+//! `sanitize` is `sanitizer.sanitize` run the same way, and what is said of the
+//! renderer below holds for it. It differs in what comes back: a document and
+//! a list of what was taken out of it, both read out of the mapping, checked,
+//! and copied before the mapping goes.
 //!
 //! ## What this protects against, and what it does not
 //!
@@ -174,6 +179,7 @@ const z2d = @import("z2d");
 const ztree = @import("ztree");
 
 const raster = @import("raster.zig");
+const sanitizer = @import("sanitizer.zig");
 
 /// The seccomp filter the child runs under on Linux. Its `Profile` is also
 /// what `Options.profile` takes on FreeBSD.
@@ -372,39 +378,13 @@ pub fn render(gpa: Allocator, src: []const u8, opts: Options) Error!Image {
     var mapped = true;
     defer if (mapped) os.unmap(base, cap);
 
-    var pipe_fds: [2]os.Fd = undefined;
-    if (!os.pipe(&pipe_fds)) return error.SandboxFailed;
-    // The write end is closed early on the successful path, so that the pipe
-    // reaches end of stream when the child is gone; this flag is what keeps
-    // the cleanup from closing it a second time and shutting whatever
-    // descriptor number has since been handed out.
-    var pipe_open = [2]bool{ true, true };
-    defer for (pipe_fds, pipe_open) |pfd, open| {
-        if (open) os.close(pfd);
-    };
-
     const arena = base[0..cap];
 
-    const pid = os.fork() orelse return error.SandboxFailed;
-
-    if (pid == 0) {
-        // The child. Nothing below this line returns.
-        os.close(pipe_fds[0]);
-        childMain(pipe_fds[1], arena, input, opts);
-    }
-
-    // The parent keeps only the read end, so that the pipe reaches end of
-    // stream when the child is gone.
-    os.close(pipe_fds[1]);
-    pipe_open[1] = false;
-
-    const status = os.wait(pid) orelse return error.SandboxFailed;
-    const reply = readReply(pipe_fds[0]);
-
-    try checkExit(status);
-
-    const r = reply orelse return error.SandboxProtocolError;
-    if (r.magic != reply_magic) return error.SandboxProtocolError;
+    const r = try inChild(Reply, opts.profile, opts.cpu_seconds, RenderJob{
+        .arena = arena,
+        .input = input,
+        .options = opts.render,
+    });
     if (r.status != 0) return wireToError(r.status);
 
     const surface_type = surfaceTypeFromWire(r.surface_type) orelse return error.SandboxProtocolError;
@@ -423,6 +403,155 @@ pub fn render(gpa: Allocator, src: []const u8, opts: Options) Error!Image {
     };
 }
 
+/// How to sanitize, and how tightly to lock the sanitizer down.
+pub const SanitizeOptions = struct {
+    /// The same options an unsandboxed `sanitizer.sanitize` takes.
+    sanitize: sanitizer.Options = .{},
+
+    /// How much of the system call surface to leave the sanitizer.
+    profile: seccomp.Profile = .strict,
+
+    /// Everything the sanitizer may allocate, the document it writes
+    /// included. Too small shows up as `error.OutOfMemory`.
+    ///
+    /// Address space rather than memory: a page costs nothing until it is
+    /// touched. The documents people draw touch a few megabytes. The default
+    /// is above what the worst found for the default `sanitizer.Limits` came
+    /// to, which was some 650 MiB, so that whatever is accepted unsandboxed is
+    /// accepted here. It is also the most memory one upload can take, so a
+    /// machine without that to spare wants less, and a caller who raises the
+    /// limits wants more.
+    working_bytes: usize = 1 << 30,
+
+    /// A ceiling on the processor time the child may use, in seconds, or null
+    /// for none. In a release build the worst documents found for the default
+    /// limits take under one.
+    cpu_seconds: ?u32 = 10,
+};
+
+/// Errors from sanitizing in the sandbox: everything `sanitizer.sanitize` can
+/// fail with, each as itself, plus what can go wrong with the sandbox.
+pub const SanitizeError = sanitizer.Error || error{
+    /// Neither Linux nor FreeBSD, or not 64-bit.
+    SandboxUnavailable,
+    /// More memory was asked for than there is any sense in reserving.
+    LimitsUnbounded,
+    /// The child was killed for a system call it is not allowed. An exploit
+    /// or a bug; see `Error.SandboxViolation` for telling the two apart.
+    SandboxViolation,
+    /// The child died some other way, running out of `cpu_seconds` included.
+    SanitizerCrashed,
+    /// The child exited without a usable reply, or with one that says
+    /// something impossible.
+    SandboxProtocolError,
+    /// The sandbox could not be set up. Not a property of the document.
+    SandboxFailed,
+};
+
+/// `sanitizer.sanitize` in a sandboxed child process. The caller owns the
+/// document that comes back, which is an ordinary allocation out of `gpa`.
+///
+/// **This protects the process doing the sanitizing, and not the reader of
+/// what comes out.** A sanitizer subverted by the document it is reading can
+/// do nothing to the server, and can still hand back a document of its own
+/// choosing, since a document is what it is there to hand back. That is what
+/// a `Content-Security-Policy` is for.
+///
+/// The report is filled in as it is unsandboxed, but for a child that dies,
+/// whose report dies with it. `render` says what `fork` asks of a threaded
+/// program, which is the same here.
+pub fn sanitize(gpa: Allocator, src: []const u8, opts: SanitizeOptions) SanitizeError![]u8 {
+    if (!available) return error.SandboxUnavailable;
+    const limits = opts.sanitize.limits;
+    if (src.len > limits.max_input_bytes) return error.InputTooLarge;
+
+    // The removals, where the parent will look for them, and then everything
+    // else. The child's own list of them comes out of the second part.
+    const room = if (opts.sanitize.report) |report| report.buf.len - report.len else 0;
+    const wire_bytes = math.mul(u64, room, @sizeOf(WireRemoval)) catch return error.LimitsUnbounded;
+    const list_bytes = math.mul(u64, room, @sizeOf(sanitizer.Removal)) catch return error.LimitsUnbounded;
+    const requested = math.add(
+        u64,
+        math.add(u64, wire_bytes, list_bytes) catch return error.LimitsUnbounded,
+        math.add(u64, opts.working_bytes, std.heap.pageSize()) catch return error.LimitsUnbounded,
+    ) catch return error.LimitsUnbounded;
+    if (requested > max_reservation) return error.LimitsUnbounded;
+    const cap: usize = @intCast(mem.alignForward(u64, requested, std.heap.pageSize()));
+
+    const base = os.mapShared(cap) orelse return error.SandboxFailed;
+    defer os.unmap(base, cap);
+    const removals = mem.bytesAsSlice(WireRemoval, base[0..@intCast(wire_bytes)]);
+    const arena = base[@intCast(wire_bytes)..cap];
+
+    // The document is not copied first. The child has it as it was at the
+    // fork, and this does not return before the child is gone.
+    const reply = inChild(SanitizeReply, opts.profile, opts.cpu_seconds, SanitizeJob{
+        .arena = arena,
+        .removals = removals,
+        .input = src,
+        .options = opts.sanitize,
+    }) catch |err| return switch (err) {
+        error.RendererCrashed => error.SanitizerCrashed,
+        else => |e| e,
+    };
+    if (reply.status == SanitizeReply.sandbox_failed) return error.SandboxFailed;
+
+    // Before the status is looked at, since a refused document has a report.
+    if (opts.sanitize.report) |report| {
+        if (!takeReport(report, removals, &reply, src.len)) return error.SandboxProtocolError;
+    }
+    if (reply.status != 0) return sanitizeErrorFromWire(reply.status) orelse error.SandboxProtocolError;
+    const clean = takeOutput(arena, &reply, limits.max_output_bytes) orelse return error.SandboxProtocolError;
+    return gpa.dupe(u8, clean);
+}
+
+/// Runs `job.run` in a child that can do nothing but compute and reply, and
+/// returns the reply. `R` is the reply: an extern struct that begins as
+/// `R.unset`, whose `status` is `R.sandbox_failed` when the lock would not go
+/// on and `run` was never called.
+///
+/// All this vouches for is that a whole reply arrived from a child that ended
+/// well. What the reply *says* is for the caller to doubt.
+fn inChild(
+    comptime R: type,
+    profile: seccomp.Profile,
+    cpu_seconds: ?u32,
+    job: anytype,
+) error{ SandboxFailed, SandboxViolation, RendererCrashed, SandboxProtocolError }!R {
+    var pipe_fds: [2]os.Fd = undefined;
+    if (!os.pipe(&pipe_fds)) return error.SandboxFailed;
+    // The write end is closed early on the successful path, so that the pipe
+    // reaches end of stream when the child is gone; this flag is what keeps
+    // the cleanup from closing it a second time and shutting whatever
+    // descriptor number has since been handed out.
+    var pipe_open = [2]bool{ true, true };
+    defer for (pipe_fds, pipe_open) |pfd, open| {
+        if (open) os.close(pfd);
+    };
+
+    const pid = os.fork() orelse return error.SandboxFailed;
+
+    if (pid == 0) {
+        // The child. Nothing below this line returns.
+        os.close(pipe_fds[0]);
+        childMain(R, pipe_fds[1], profile, cpu_seconds, job);
+    }
+
+    // The parent keeps only the read end, so that the pipe reaches end of
+    // stream when the child is gone.
+    os.close(pipe_fds[1]);
+    pipe_open[1] = false;
+
+    const status = os.wait(pid) orelse return error.SandboxFailed;
+    const reply = readReply(R, pipe_fds[0]);
+
+    try checkExit(status);
+
+    const r = reply orelse return error.SandboxProtocolError;
+    if (r.magic != R.unset.magic) return error.SandboxProtocolError;
+    return r;
+}
+
 // -- the child ---------------------------------------------------------------
 
 /// Everything the child does, which is as little as it can be.
@@ -432,50 +561,55 @@ pub fn render(gpa: Allocator, src: []const u8, opts: Options) Error!Image {
 /// fork, forever. Nothing here takes a lock or allocates from the parent's
 /// heap, and nothing calls into libc but the handful of single-system-call
 /// wrappers FreeBSD has no other way to reach.
-fn childMain(write_fd: os.Fd, arena: []u8, input: []const u8, opts: Options) noreturn {
-    var reply: Reply = .{
-        .magic = reply_magic,
-        .status = @backingInt(WireError.protocol),
-        .surface_type = 0,
-        .width = 0,
-        .height = 0,
-        .offset = 0,
-        .len = 0,
-    };
+fn childMain(comptime R: type, write_fd: os.Fd, profile: seccomp.Profile, cpu_seconds: ?u32, job: anytype) noreturn {
+    var reply: R = .unset;
 
     result: {
         // The reply pipe onto the number the filter knows, and then every
         // other descriptor the child inherited shut. Both before the lock
         // goes on, which is why neither needs permitting.
         const parked = os.park(write_fd, first_closable) orelse {
-            reply.status = @backingInt(WireError.sandbox);
+            reply.status = R.sandbox_failed;
             break :result;
         };
         if (!os.claim(parked, reply_fd)) {
-            reply.status = @backingInt(WireError.sandbox);
+            reply.status = R.sandbox_failed;
             break :result;
         }
         os.closeFrom(first_closable);
-        os.harden(opts.cpu_seconds);
+        os.harden(cpu_seconds);
 
         // The point of no return: after this the process can report a result
         // and stop, and that is all.
-        switch (opts.profile) {
+        switch (profile) {
             inline else => |p| os.confine(p) catch {
-                reply.status = @backingInt(WireError.sandbox);
+                reply.status = R.sandbox_failed;
                 break :result;
             },
         }
 
-        var fba: std.heap.FixedBufferAllocator = .init(arena);
+        job.run(&reply);
+    }
+
+    writeAll(reply_fd, mem.asBytes(&reply));
+    os.exit(0);
+}
+
+const RenderJob = struct {
+    arena: []u8,
+    input: []const u8,
+    options: raster.Options,
+
+    fn run(job: RenderJob, reply: *Reply) void {
+        var fba: std.heap.FixedBufferAllocator = .init(job.arena);
 
         // The surface is allocated first and the rasterizer's working memory
         // after it, which is what lets the parent unmap the tail: the pixels
         // are at a known offset near the bottom of the mapping rather than
         // somewhere above a megabyte of spent scanline masks.
-        const sfc = raster.render(fba.allocator(), input, opts.render) catch |err| {
+        const sfc = raster.render(fba.allocator(), job.input, job.options) catch |err| {
             reply.status = @backingInt(wireFromError(err));
-            break :result;
+            return;
         };
 
         const bytes = surfaceBytes(sfc);
@@ -483,13 +617,43 @@ fn childMain(write_fd: os.Fd, arena: []u8, input: []const u8, opts: Options) nor
         reply.surface_type = @backingInt(std.meta.activeTag(sfc)) + 1;
         reply.width = @intCast(sfc.getWidth());
         reply.height = @intCast(sfc.getHeight());
-        reply.offset = @intFromPtr(bytes.ptr) - @intFromPtr(arena.ptr);
+        reply.offset = @intFromPtr(bytes.ptr) - @intFromPtr(job.arena.ptr);
         reply.len = bytes.len;
     }
+};
 
-    writeAll(reply_fd, mem.asBytes(&reply));
-    os.exit(0);
-}
+const SanitizeJob = struct {
+    arena: []u8,
+    /// Where the removals go, as many as the caller has room for.
+    removals: []WireRemoval,
+    input: []const u8,
+    options: sanitizer.Options,
+
+    fn run(job: SanitizeJob, reply: *SanitizeReply) void {
+        var fba: std.heap.FixedBufferAllocator = .init(job.arena);
+        const gpa = fba.allocator();
+
+        // The caller's report is in memory the caller will not see change.
+        const oom = comptime sanitizeErrorToWire(error.OutOfMemory);
+        var report: sanitizer.Report = .{ .buf = gpa.alloc(sanitizer.Removal, job.removals.len) catch {
+            reply.status = oom;
+            return;
+        } };
+        var options = job.options;
+        options.report = if (options.report != null) &report else null;
+
+        if (sanitizer.sanitize(gpa, job.input, options)) |clean| {
+            reply.status = 0;
+            reply.offset = @intFromPtr(clean.ptr) - @intFromPtr(job.arena.ptr);
+            reply.len = clean.len;
+        } else |err| reply.status = sanitizeErrorToWire(err);
+
+        for (report.items(), job.removals[0..report.len]) |*from, *to| to.* = .of(from);
+        reply.removals = report.len;
+        reply.overflow = report.overflow;
+        reply.counts = report.counts.values;
+    }
+};
 
 /// The surface's pixel buffer as bytes, wherever in the union it lives.
 fn surfaceBytes(sfc: z2d.Surface) []const u8 {
@@ -544,6 +708,17 @@ const reply_magic: u32 = 0x7376_6773; // "svgs"
 /// What the child tells the parent. Fixed size, so the write cannot block and
 /// the parent can wait for the child before reading it.
 const Reply = extern struct {
+    const sandbox_failed: u16 = @backingInt(WireError.sandbox);
+    const unset: Reply = .{
+        .magic = reply_magic,
+        .status = @backingInt(WireError.protocol),
+        .surface_type = 0,
+        .width = 0,
+        .height = 0,
+        .offset = 0,
+        .len = 0,
+    };
+
     magic: u32,
     /// Zero, or a `WireError`.
     status: u16,
@@ -926,6 +1101,117 @@ fn wireToError(status: u16) Error {
     };
 }
 
+const kinds = @typeInfo(sanitizer.Kind).@"enum".field_names.len;
+const whats = @typeInfo(sanitizer.What).@"enum".field_names.len;
+
+/// What a sanitizing child tells the parent. The document and the removals
+/// are in the mapping, and this says where and how many.
+const SanitizeReply = extern struct {
+    /// Above any `sanitizeErrorToWire`, which counts from one.
+    const sandbox_failed: u16 = 0xFFFF;
+    const unset: SanitizeReply = .{
+        .magic = 0x7376_6763, // "svgc"
+        .status = 0xFFFE,
+        .offset = 0,
+        .len = 0,
+        .removals = 0,
+        .overflow = 0,
+        .counts = @splat(0),
+    };
+
+    magic: u32,
+    /// Zero, or what `sanitizeErrorToWire` made of the error.
+    status: u16,
+    _pad: [2]u8 = @splat(0),
+    /// Where the document is within the working memory.
+    offset: u64,
+    len: u64,
+    /// How many removals were written down, and how many there was no room
+    /// for.
+    removals: u64,
+    overflow: u64,
+    counts: [kinds]u64,
+};
+
+/// A `sanitizer.Removal`, as numbers, which can be checked. An enum or an
+/// optional made out of bytes that are not one is undefined behavior before
+/// anybody has had the chance to look at it.
+const WireRemoval = extern struct {
+    start: u64,
+    end: u64,
+    has_span: u8,
+    kind: u8,
+    what: u8,
+    name_len: u8,
+    element_len: u8,
+    id_len: u8,
+    name: [sanitizer.Name.max]u8,
+    element: [sanitizer.Name.max]u8,
+    id: [sanitizer.Name.max]u8,
+    _pad: [5]u8 = @splat(0),
+
+    fn of(r: *const sanitizer.Removal) WireRemoval {
+        return .{
+            .start = if (r.span) |s| s.start else 0,
+            .end = if (r.span) |s| s.end else 0,
+            .has_span = @intFromBool(r.span != null),
+            .kind = @backingInt(r.kind),
+            .what = @backingInt(r.what),
+            .name_len = r.name.len,
+            .element_len = r.element.len,
+            .id_len = r.id.len,
+            .name = bytesOf(&r.name),
+            .element = bytesOf(&r.element),
+            .id = bytesOf(&r.id),
+        };
+    }
+
+    fn bytesOf(n: *const sanitizer.Name) [sanitizer.Name.max]u8 {
+        var out: [sanitizer.Name.max]u8 = @splat(0);
+        @memcpy(out[0..n.len], n.slice());
+        return out;
+    }
+
+    /// Null for one that cannot be true of a document `src_len` long.
+    fn check(w: *const WireRemoval, src_len: usize) ?sanitizer.Removal {
+        if (w.kind >= kinds or w.what >= whats or w.has_span > 1) return null;
+        if (w.start > w.end or w.end > src_len) return null;
+        return .{
+            .kind = @fromBackingInt(@intCast(w.kind)),
+            .what = @fromBackingInt(@intCast(w.what)),
+            .name = nameOf(&w.name, w.name_len) orelse return null,
+            .element = nameOf(&w.element, w.element_len) orelse return null,
+            .id = nameOf(&w.id, w.id_len) orelse return null,
+            .span = if (w.has_span == 1) .{ .start = @intCast(w.start), .end = @intCast(w.end) } else null,
+        };
+    }
+
+    fn nameOf(bytes: *const [sanitizer.Name.max]u8, len: u8) ?sanitizer.Name {
+        if (len > sanitizer.Name.max) return null;
+        return .{ .buf = bytes.*, .len = len };
+    }
+};
+
+/// Every error the sanitizer has, counted from one in the order the compiler
+/// keeps them. That order means nothing outside this program, and does not
+/// have to: the child is a fork of it.
+const sanitize_errors = @typeInfo(sanitizer.Error).error_set.error_names.?;
+
+fn sanitizeErrorToWire(err: sanitizer.Error) u16 {
+    @setEvalBranchQuota(20000);
+    inline for (sanitize_errors, 1..) |name, i| {
+        if (err == @field(sanitizer.Error, name)) return i;
+    }
+    unreachable;
+}
+
+fn sanitizeErrorFromWire(status: u16) ?sanitizer.Error {
+    inline for (sanitize_errors, 1..) |name, i| {
+        if (status == i) return @field(sanitizer.Error, name);
+    }
+    return null;
+}
+
 fn surfaceTypeFromWire(v: u8) ?z2d.surface.SurfaceType {
     if (v == 0) return null;
     const fields = @typeInfo(z2d.surface.SurfaceType).@"enum".field_names;
@@ -939,7 +1225,7 @@ fn surfaceTypeFromWire(v: u8) ?z2d.surface.SurfaceType {
 ///
 /// Which signal means the lock refused a call is the backend's to say:
 /// `SIGSYS` from seccomp, `SIGTRAP` from Capsicum with `PROC_TRAPCAP_CTL`.
-fn checkExit(status: u32) Error!void {
+fn checkExit(status: u32) error{ SandboxViolation, RendererCrashed }!void {
     if (os.W.IFSIGNALED(status)) {
         return if (os.W.TERMSIG(status) == os.violation)
             error.SandboxViolation
@@ -954,8 +1240,8 @@ fn checkExit(status: u32) Error!void {
 ///
 /// Called after the child has been reaped, so the pipe holds everything it
 /// will ever hold and a short read means a short write.
-fn readReply(fd: os.Fd) ?Reply {
-    var reply: Reply = undefined;
+fn readReply(comptime R: type, fd: os.Fd) ?R {
+    var reply: R = undefined;
     const buf = mem.asBytes(&reply);
     var off: usize = 0;
     while (off < buf.len) {
@@ -964,6 +1250,38 @@ fn readReply(fd: os.Fd) ?Reply {
         off += n;
     }
     return reply;
+}
+
+/// The sanitized document, if the reply says where it could be.
+fn takeOutput(arena: []const u8, reply: *const SanitizeReply, max: usize) ?[]const u8 {
+    if (reply.len > max) return null;
+    const end = math.add(u64, reply.offset, reply.len) catch return null;
+    if (end > arena.len) return null;
+    return arena[@intCast(reply.offset)..@intCast(end)];
+}
+
+/// Adds what the child says it removed to `report`, or returns false and
+/// leaves it as it was if any of that is impossible.
+fn takeReport(
+    report: *sanitizer.Report,
+    removals: []const WireRemoval,
+    reply: *const SanitizeReply,
+    src_len: usize,
+) bool {
+    if (reply.removals > removals.len) return false;
+    const n: usize = @intCast(reply.removals);
+    var total: u64 = 0;
+    for (reply.counts) |c| total +|= c;
+    if (total != @as(u64, n) +| reply.overflow) return false;
+
+    // Into room that is not in use until `len` says it is.
+    for (removals[0..n], report.buf[report.len..][0..n]) |*from, *to| {
+        to.* = from.check(src_len) orelse return false;
+    }
+    report.len += n;
+    report.overflow +|= @intCast(reply.overflow);
+    for (&report.counts.values, reply.counts) |*have, more| have.* +|= @intCast(more);
+    return true;
 }
 
 /// The length in bytes of one row of a z2d surface of whole-byte pixels: the
@@ -1577,4 +1895,186 @@ test "a font resolver survives the fork into the child" {
             .working_bytes = 4 << 20,
         },
     ));
+}
+
+/// Enough for the small documents these tests use, in a debug build.
+const test_working = 16 << 20;
+
+test "a document is sanitized in the sandbox as it is outside it" {
+    if (!available) return error.SkipZigTest;
+    const gpa = testing.allocator;
+    const src =
+        \\<!-- hello --><svg xmlns="http://www.w3.org/2000/svg"><script>x()</script>
+        \\<g id="here" onload="y()" style="fill:url(/a);stroke:red"/><use href="#here"/>
+        \\<image href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' onload='z()'/%3E"/></svg>
+    ;
+    // Room for them all, for some, for none, and no report at all.
+    for ([_]?usize{ 16, 2, 0, null }) |room| {
+        var bufs: [2][17]sanitizer.Removal = undefined;
+        var reports: [2]sanitizer.Report = undefined;
+        for (&reports, &bufs) |*report, *buf| {
+            report.* = .{ .buf = buf[0 .. (room orelse 0) + 1] };
+            // Something in it already, which has to stay.
+            gpa.free(try sanitizer.sanitize(gpa, "<svg><!-- --></svg>", .{ .report = report }));
+        }
+        const outside = try sanitizer.sanitize(gpa, src, .{ .report = if (room != null) &reports[0] else null });
+        defer gpa.free(outside);
+        const inside = try sanitize(gpa, src, .{
+            .sanitize = .{ .report = if (room != null) &reports[1] else null },
+            .working_bytes = test_working,
+        });
+        defer gpa.free(inside);
+        try testing.expectEqualStrings(outside, inside);
+        try testing.expectEqual(reports[0].overflow, reports[1].overflow);
+        try testing.expectEqual(reports[0].counts, reports[1].counts);
+        try testing.expectEqual(reports[0].len, reports[1].len);
+        for (reports[0].items(), reports[1].items()) |*a, *b| {
+            try testing.expectEqual(a.kind, b.kind);
+            try testing.expectEqual(a.what, b.what);
+            try testing.expectEqual(a.span, b.span);
+            try testing.expectEqualStrings(a.name.slice(), b.name.slice());
+            try testing.expectEqualStrings(a.element.slice(), b.element.slice());
+            try testing.expectEqualStrings(a.id.slice(), b.id.slice());
+        }
+    }
+}
+
+test "a document the sanitizer refuses comes back as that refusal" {
+    if (!available) return error.SkipZigTest;
+    const gpa = testing.allocator;
+    for ([_][]const u8{
+        "<html/>",
+        "<svg><g></svg>",
+        "<svg>&nope;</svg>",
+        "<svg a='1' a='2'/>",
+        "",
+        "<svg><g/><g/><g/><g/></svg>",
+    }) |src| {
+        const limits: sanitizer.Limits = .{ .max_elements = 4 };
+        const outside = sanitizer.sanitize(gpa, src, .{ .limits = limits });
+        const inside = sanitize(gpa, src, .{ .sanitize = .{ .limits = limits }, .working_bytes = test_working });
+        try testing.expect(if (outside) |_| false else |_| true);
+        try testing.expectEqual(@as(SanitizeError![]u8, outside), inside);
+    }
+
+    // What had been taken out before the refusal is told of all the same.
+    var report: sanitizer.Report = .{};
+    try testing.expectError(error.OutputTooLarge, sanitize(gpa, "<svg><script/></svg>", .{
+        .sanitize = .{ .limits = .{ .max_output_bytes = 8 }, .report = &report },
+        .working_bytes = test_working,
+    }));
+    try testing.expectEqual(1, report.count(.script));
+}
+
+test "what a sanitizer may use is bounded" {
+    if (!available) return error.SkipZigTest;
+    const gpa = testing.allocator;
+    try testing.expectError(error.InputTooLarge, sanitize(gpa, "<svg/>", .{ .sanitize = .{ .limits = .{ .max_input_bytes = 5 } } }));
+    // Past the page the reservation is rounded up to, whatever size that is.
+    const text: [1 << 17]u8 = @splat('a');
+    const big = "<svg><text>" ++ text ++ "</text></svg>";
+    try testing.expectError(error.OutOfMemory, sanitize(gpa, big, .{ .working_bytes = 0 }));
+    try testing.expectError(error.LimitsUnbounded, sanitize(gpa, "<svg/>", .{ .working_bytes = math.maxInt(usize) }));
+}
+
+test "what runs in a child is locked in, and its death is only an error" {
+    if (!available) return error.SkipZigTest;
+
+    // The same path `render` and `sanitize` take, with something else to run
+    // at the end of it, since neither of those will misbehave to order.
+    const Job = struct {
+        what: enum { behave, forbidden, crash, spin },
+
+        fn run(job: @This(), reply: *SanitizeReply) void {
+            switch (job.what) {
+                .behave => {},
+                .forbidden => os.forbiddenCall(),
+                // Not `os.crash`, which needs calls that are not allowed here.
+                .crash => @trap(),
+                .spin => {
+                    var x: u64 = 0;
+                    while (true) : (x +%= 1) mem.doNotOptimizeAway(x);
+                },
+            }
+            reply.status = 0;
+        }
+    };
+    const reply = try inChild(SanitizeReply, .strict, 1, Job{ .what = .behave });
+    try testing.expectEqual(0, reply.status);
+    try testing.expectError(error.SandboxViolation, inChild(SanitizeReply, .strict, 1, Job{ .what = .forbidden }));
+    try testing.expectError(error.RendererCrashed, inChild(SanitizeReply, .strict, 1, Job{ .what = .spin }));
+    // A debug build answers the trap with a report of it, and that takes calls
+    // that are not allowed, so which of the two it is depends on the build.
+    if (inChild(SanitizeReply, .strict, 1, Job{ .what = .crash })) |_| {
+        return error.TestUnexpectedResult;
+    } else |err| try testing.expect(err == error.RendererCrashed or err == error.SandboxViolation);
+}
+
+test "every error of the sanitizer's survives the wire" {
+    inline for (sanitize_errors) |name| {
+        const err = @field(sanitizer.Error, name);
+        try testing.expectEqual(err, sanitizeErrorFromWire(sanitizeErrorToWire(err)).?);
+    }
+    try testing.expectEqual(null, sanitizeErrorFromWire(0));
+    try testing.expectEqual(null, sanitizeErrorFromWire(sanitize_errors.len + 1));
+    try testing.expectEqual(null, sanitizeErrorFromWire(SanitizeReply.unset.status));
+    try testing.expectEqual(null, sanitizeErrorFromWire(SanitizeReply.sandbox_failed));
+}
+
+test "a sanitizer that lies in its reply is not believed" {
+    const arena: [32]u8 = @splat('x');
+    var reply: SanitizeReply = .unset;
+    reply.offset = 30;
+    reply.len = 2;
+    try testing.expectEqualStrings("xx", takeOutput(&arena, &reply, 32).?);
+    try testing.expectEqual(null, takeOutput(&arena, &reply, 1));
+    for ([_][2]u64{ .{ 31, 2 }, .{ 33, 0 }, .{ math.maxInt(u64), 1 }, .{ 0, math.maxInt(u64) } }) |at| {
+        reply.offset, reply.len = at;
+        try testing.expectEqual(null, takeOutput(&arena, &reply, math.maxInt(usize)));
+    }
+
+    const honest: WireRemoval = .of(&.{
+        .kind = .script,
+        .what = .element,
+        .name = .{},
+        .element = .{},
+        .id = .{},
+        .span = .{ .start = 2, .end = 9 },
+    });
+    var lies: [9]WireRemoval = @splat(honest);
+    lies[0].kind = kinds;
+    lies[1].what = 255;
+    lies[2].has_span = 2;
+    lies[3].name_len = sanitizer.Name.max + 1;
+    lies[4].element_len = 255;
+    lies[5].id_len = 64;
+    lies[6].end = 11;
+    lies[7].start = 10;
+    lies[8].end = math.maxInt(u64);
+
+    var buf: [2]sanitizer.Removal = undefined;
+    var report: sanitizer.Report = .{ .buf = &buf };
+    reply = .unset;
+    reply.removals = 1;
+    reply.counts[0] = 1;
+    for (lies) |lie| {
+        try testing.expect(!takeReport(&report, &.{lie}, &reply, 10));
+        try testing.expect(report.isEmpty());
+        try testing.expectEqual(0, report.count(.script));
+    }
+    try testing.expect(takeReport(&report, &.{honest}, &reply, 10));
+    try testing.expectEqual(1, report.items().len);
+
+    // More than there was room for, and counts that do not add up.
+    reply.removals = 2;
+    reply.counts[0] = 2;
+    try testing.expect(!takeReport(&report, &.{honest}, &reply, 10));
+    reply.removals = 1;
+    try testing.expect(!takeReport(&report, &.{honest}, &reply, 10));
+    // As many as can be counted, twice, which is a lie but has to add up.
+    reply.removals = 0;
+    reply.overflow = math.maxInt(u64);
+    reply.counts[0] = math.maxInt(u64);
+    try testing.expect(takeReport(&report, &.{}, &reply, 10));
+    try testing.expect(takeReport(&report, &.{}, &reply, 10));
 }

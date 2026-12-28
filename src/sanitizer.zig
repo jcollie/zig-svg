@@ -32,6 +32,8 @@
 //! It refuses only a document there is no trustworthy version of: one that is
 //! not well-formed, is not an SVG, or is past one of the `Limits`.
 //!
+//! `sandbox.sanitize` does the same in a process that can do nothing else.
+//!
 //! ## What it does not do
 //!
 //! Embedded bitmaps are recognized by their signature and not decoded, so a

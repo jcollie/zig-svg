@@ -47,7 +47,7 @@ A change in behavior comes with a test that fails without it.
 - `src/document.zig` reads a document, and `src/raster.zig` draws it. The other
   files in `src` are each one part of SVG.
 - `src/sanitizer.zig` writes a document afresh with only what is allowed in it.
-- `src/sandbox.zig` renders in a process that can do nothing else.
+- `src/sandbox.zig` renders, or sanitizes, in a process that can do nothing else.
 - `tests/oracle` holds documents drawn here and by resvg, and compared.
 - `tests/sanitize` holds attacks, and what each has to become.
 - `GLOSSARY.md` says what the project's words mean, and `docs/adr` why some

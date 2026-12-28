@@ -18,6 +18,9 @@
 //! corpus is drawn as it is and drawn again sanitized, and the two have to
 //! match in every byte. The few that cannot are named in `differs`.
 //!
+//! Both are sanitized a second time in the sandbox, where there is one, and
+//! have to come out the same.
+//!
 //! `tools/check_browser.py` holds the same attacks to a third: that a real
 //! browser opening what came out runs nothing and fetches nothing.
 
@@ -60,6 +63,18 @@ pub fn main(init: std.process.Init) !void {
     }
 }
 
+/// In the sandbox and out of it.
+fn sanitize(gpa: std.mem.Allocator, src: []const u8) ![]u8 {
+    const outside = try svg.sanitize(gpa, src, .{});
+    errdefer gpa.free(outside);
+    if (svg.sandbox.available) {
+        const inside = try svg.sandbox.sanitize(gpa, src, .{});
+        defer gpa.free(inside);
+        if (!std.mem.eql(u8, outside, inside)) return error.SandboxChangedTheDocument;
+    }
+    return outside;
+}
+
 fn checkAttacks(gpa: std.mem.Allocator, io: std.Io, path: []const u8, update: bool) !usize {
     var dir = try std.Io.Dir.cwd().openDir(io, path, .{ .iterate = true });
     defer dir.close(io);
@@ -71,7 +86,7 @@ fn checkAttacks(gpa: std.mem.Allocator, io: std.Io, path: []const u8, update: bo
         seen += 1;
         const src = try dir.readFileAlloc(io, entry.name, gpa, .limited(1 << 22));
         defer gpa.free(src);
-        const got = try svg.sanitize(gpa, src, .{});
+        const got = try sanitize(gpa, src);
         defer gpa.free(got);
         const stem = entry.name[0 .. entry.name.len - ".svg".len];
         const clean_name = try std.fmt.allocPrint(gpa, "{s}.clean.svg", .{stem});
@@ -124,7 +139,7 @@ fn checkPictures(gpa: std.mem.Allocator, io: std.Io, path: []const u8, font: ?[]
             if (std.mem.eql(u8, entry.name, d[0])) break true;
         } else false;
 
-        const clean = try svg.sanitize(gpa, src, .{});
+        const clean = try sanitize(gpa, src);
         defer gpa.free(clean);
         const is_same = if (draw(gpa, clean, fonts)) |after| blk: {
             defer gpa.free(after);

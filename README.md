@@ -950,6 +950,31 @@ document's entities may expand to. It also bounds what `<use>` can multiply: ten
 groups that each use the one before ten times are a few hundred bytes and ten
 billion shapes, and the browser asked to draw them is the visitor's.
 
+### In a sandbox
+
+`svg.sandbox.sanitize` does the same work in a [sandboxed](#sandboxing)
+process, on Linux and FreeBSD, and gives back the same document, the same
+report and the same errors:
+
+```zig
+const clean = try svg.sandbox.sanitize(gpa, upload, .{
+    .sanitize = .{ .report = &report },
+});
+defer gpa.free(clean);
+```
+
+The two protect different people. Sanitizing protects whoever looks at the
+picture. The sandbox protects the server, should there be a bug in the
+sanitizer that a document can take it over with: it cannot then open a file or
+a connection, and a crash or an endless loop is an error rather than the end of
+the program. What it could still do is hand back a document of its own
+choosing, which is one more reason to send the headers below.
+
+It costs a `fork` for each document. `working_bytes` is the most memory one may
+take, 1 GiB unless you say otherwise. That much is only reserved: an ordinary
+drawing uses a few megabytes of it, and the worst documents found for the
+default limits some 650. `cpu_seconds` is the most processor time, ten.
+
 ### What it does not do
 
 - **It does not make a document safe to paste into an HTML page.** Serve it as
@@ -980,11 +1005,13 @@ upload.svg:3:3: removed script element "script" in <svg>
 upload.svg:2:16: removed script attribute "onload" in <g> at #logo
 ```
 
+`--sandbox` does it in the sandbox.
+
 ### How it is checked
 
 `tests/sanitize` holds a document for each published way past an SVG
 sanitizer, beside exactly what it has to become. `zig build check-sanitizer`
-compares them, and then draws all of `tests/oracle` twice, as it is and
+compares them, with the sandbox and without, and then draws all of `tests/oracle` twice, as it is and
 sanitized: the two have to match in every byte, but for the fixtures
 `tools/check_sanitizer.zig` names with a reason.
 
@@ -1002,9 +1029,13 @@ nothing.
 
 ## Sandboxing
 
-`svg.sandbox.render` runs the renderer in a forked process that seccomp has
-reduced to `write` — on one descriptor — plus `exit_group`, `exit` and
-`rt_sigreturn`, and passes the pixels back through a shared `memfd`:
+`svg.sandbox.render` runs the renderer, and
+[`svg.sandbox.sanitize`](#in-a-sandbox) the sanitizer, in a forked process.
+What follows is said of the renderer and is true of both.
+
+The process is one that seccomp has reduced to `write` — on one descriptor —
+plus `exit_group`, `exit` and `rt_sigreturn`, and it passes the pixels back
+through a shared `memfd`:
 
 ```zig
 var image = try svg.sandbox.render(gpa, source, .{
@@ -1098,10 +1129,13 @@ but the three tests that are claims about seccomp's filter alone, which skip;
 and `svgdump --sandbox` draws the same bytes there as unsandboxed, and as on
 Linux.
 
+That was the renderer. The sanitizer takes the same path into the sandbox and
+compiles for FreeBSD, and has not been run there.
+
 ### Elsewhere
 
 64-bit Linux and 64-bit FreeBSD only. `svg.sandbox.available` says so at
-compile time, and `render` returns `error.SandboxUnavailable` at run time
+compile time, and `render` and `sanitize` return `error.SandboxUnavailable` at run time
 rather than silently rendering unsandboxed — a security feature that quietly
 turns itself off is worse than one that was never there. On macOS or Windows,
 render with `svg.render` and decide for yourself what isolation the program
